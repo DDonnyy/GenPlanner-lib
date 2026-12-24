@@ -25,6 +25,8 @@ from genplanner._rust import assign_zones  # pylint: disable=no-name-in-module
 from genplanner.norms import PlanningNorms
 from genplanner.tasks.outside_roads import ARTERIAL, DISTRICT, continue_roads, cut_by_lines, find_entries
 from genplanner.tasks.polygon_splitter import patch_holes, split_polygon
+from genplanner.tasks.steep_streets import drop_steep_streets
+from genplanner.tasks.terrain import Terrain
 from genplanner.utils import join_shapes
 from genplanner.zone_relations.relation_matrix import Relation, ZoneRelationMatrix
 from genplanner.zones import BasicZone, TerritoryZone, TerritoryZoneKind
@@ -33,6 +35,7 @@ logger = config.logger
 
 MAX_PARTS = 8  # the optimizer divides a polygon into this many parts at most
 CLEAR_SPLIT_ATTEMPTS = 20  # divisions tried until no line covers a fixed point
+STEEP_SPLIT_ATTEMPTS = 4  # divisions compared where the ground is too steep for some streets
 EQUAL_SPLIT_ITERATIONS = 300  # more iterations do not make equal parts more accurate
 MAX_CELLS = 6000
 
@@ -86,6 +89,7 @@ _PLACE = {
 _GAP_WEIGHT = {_R: 8.0}  # other protected kinds
 _OTHER_GAP_WEIGHT = 2.0
 _FORBIDDEN_COST = 12.0
+_SLOPE_COST = 8.0  # of a cell on ground at the slope limit of its zone
 _LOCAL_LEVELS = ("local road, level 1", "local road, level 2")
 
 
@@ -112,6 +116,7 @@ class PlanInput:
     surroundings: list[tuple[TerritoryZone, object]] = field(default_factory=list)
     outside_roads: list[tuple[LineString, int]] = field(default_factory=list)
     inside_roads: list[tuple[LineString, float]] = field(default_factory=list)
+    terrain: Terrain | None = None
     split_parcels: bool = True
     road_widths: dict[str, float] = field(default_factory=lambda: dict(config.roads_width_def))
     simplify: float = 0.01
@@ -137,25 +142,30 @@ class _Splitter:
 
     def _split(self, job) -> tuple[list[Polygon], list[LineString]]:
         """Parts and the lines between them; other seeds are tried while a line covers a fixed point with a road."""
-        polygon, parts, number, road_width = job
+        polygon, parts, number, road_width, max_grade = job
         inside = self.points[shapely.intersects(self.points, polygon)] if len(self.points) else []
+        terrain = self.data.terrain
+        if terrain is not None and terrain.steepest(polygon) <= max_grade:
+            terrain = None
         best = None
-        for attempt in range(CLEAR_SPLIT_ATTEMPTS if len(inside) else 1):
-            pieces, lines = self._split_once(polygon, parts, number + attempt * 1_000_003)
+        least = STEEP_SPLIT_ATTEMPTS if terrain is not None else 1
+        for attempt in range(max(CLEAR_SPLIT_ATTEMPTS if len(inside) else 1, least)):
+            pieces, lines = self._split_once(polygon, parts, number + attempt * 1_000_003, terrain, max_grade)
             if len(pieces) < 2 < parts:  # a narrow polygon can still be halved
-                pieces, lines = self._split_once(polygon, 2, number + attempt * 1_000_003)
+                pieces, lines = self._split_once(polygon, 2, number + attempt * 1_000_003, terrain, max_grade)
             covered = (
                 int((shapely.distance(inside, shapely.union_all(lines)) < road_width / 2 + 2).sum())
                 if lines and len(inside)
                 else 0
             )
-            if best is None or covered < best[0]:
-                best = covered, pieces, lines
-            if covered == 0:
+            steep = terrain.steep_length(lines, max_grade) if terrain is not None else 0
+            if best is None or (covered, steep) < best[0]:
+                best = (covered, steep), pieces, lines
+            if best[0] == (0, 0) or best[0][0] == 0 and attempt + 1 >= least:
                 break
         return best[1], best[2]
 
-    def _split_once(self, polygon: Polygon, parts: int, number: int) -> tuple[list[Polygon], list[LineString]]:
+    def _split_once(self, polygon, parts, number, terrain, max_grade) -> tuple[list[Polygon], list[LineString]]:
         zones, _ = split_polygon(
             polygon_to_split=polygon,
             zone_ratios={BasicZone(name=f"part_{i}"): 1 / parts for i in range(parts)},
@@ -169,15 +179,18 @@ class _Splitter:
             seed=(self.seed + number) & 0xFFFFFFFF,
             max_iterations=min(EQUAL_SPLIT_ITERATIONS, self.data.max_iterations),
             deadline=self.data.deadline,
+            terrain=terrain if terrain is not None and terrain.heights is not None else None,
+            max_grade=max_grade,
         )
         pieces = [piece for piece in shapely.get_parts(zones.geometry.values) if piece.geom_type == "Polygon"]
         return pieces, borders(pieces)
 
-    def level(self, items: list[tuple[Polygon, float]], road_width: float, at_least: bool = False):
+    def level(self, items: list[tuple[Polygon, float]], road_width: float, max_grade: float, at_least: bool = False):
         """
         Divide each polygon into parts of about its target area, or of at least the target with ``at_least``.
 
-        Roads of ``road_width`` between the parts keep off the fixed points.
+        Roads of ``road_width`` between the parts keep off the fixed points and, if they can, off slopes that make
+        them steeper than ``max_grade``.
 
         Returns:
             The parts with the number of their source polygon, and the lines between parts with the same number.
@@ -197,7 +210,7 @@ class _Splitter:
                 self.count += 1
             todo = []
             results = self.pool.map(
-                self._split, [(polygon, parts, number, road_width) for polygon, _, _, parts, number in jobs]
+                self._split, [(polygon, parts, number, road_width, max_grade) for polygon, _, _, parts, number in jobs]
             )
             for (polygon, i, target, _, _), (pieces, between) in zip(jobs, results):
                 if len(pieces) < 2:
@@ -486,6 +499,11 @@ class _Assignment:
                     cost[:, k] += (away < 60) * _FORBIDDEN_COST
                 if zone.kind in self.data.norms.protected_kinds and gaps.get(kind, 0) > 0:
                     cost[:, k] += (away < gaps[kind]) * weight * _GAP_WEIGHT.get(zone.kind, _OTHER_GAP_WEIGHT)
+        if self.data.terrain is not None:
+            limits = np.array([self.data.norms.slope_limits.get(kind, np.inf) for kind in self.kinds])
+            # 0 up to half of the limit, 1 at the limit, at most 3
+            excess = self.data.terrain.average(self.cells, lambda slope: np.clip(2 * slope[:, None] / limits - 1, 0, 3))
+            cost += _SLOPE_COST * weight[:, None] * excess
         return cost
 
     def _pairs(self, shapes, distance) -> list[tuple[int, int]]:
@@ -578,15 +596,19 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
         **{level: local_width for level in _LOCAL_LEVELS},
     }
     arterial, collector = "regulated highway, arterial", "regulated highway, district"
+    terrain = data.terrain
+    arterial_grade, collector_grade, local_grade = norms.max_grades
+    grade = {arterial: arterial_grade, collector: collector_grade, **{level: local_grade for level in _LOCAL_LEVELS}}
     roads: list[tuple[LineString, str]] = []
 
+    kept_streets = []  # the plan has a gap under these lines, so they stay on any slope
     polygons = []
     for polygon in data.polygons:
         if polygon.area < 1:
             continue
         polygon, links = patch_holes(polygon)
         polygons.append(polygon)
-        roads += [(link, _LOCAL_LEVELS[0]) for link in links]
+        kept_streets += [(link, _LOCAL_LEVELS[0]) for link in links]
     total = sum(polygon.area for polygon in polygons)
     held = {zone for zone, _ in data.fixed_points}
     ratios = fitting_ratios(data.ratios, total, held)
@@ -597,13 +619,19 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
         splitter = _Splitter(data, pool, seed)
 
         # 1. streets
-        main_lines = []
+        main_lines, entries = [], []
         if data.outside_roads:
             site = join_shapes(polygons)
             inside = shapely.union_all([line for line, _ in data.inside_roads]) if data.inside_roads else None
             entries = find_entries(data.outside_roads, site, inside)
             for rank, level in ((ARTERIAL, arterial), (DISTRICT, collector)):
-                lines = continue_roads([e for e in entries if e["rank"] == rank], site, main_lines)
+                lines = continue_roads(
+                    [e for e in entries if e["rank"] == rank],
+                    site,
+                    main_lines,
+                    terrain=terrain,
+                    max_grade=grade[level],
+                )
                 main_lines += lines
                 clipped = shapely.get_parts(shapely.intersection(np.array(lines, dtype=object), site)) if lines else []
                 roads += [(line, level) for line in clipped if line.geom_type == "LineString" and line.length > 1]
@@ -612,13 +640,15 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
         large = 1.25 * norms.district_area
         arterial_spacing, district_spacing, local_spacing = norms.junction_spacing
         found, lines = splitter.level(
-            [(p, norms.district_area if p.area > large else 2 * p.area) for p in parts], width[arterial]
+            [(p, norms.district_area if p.area > large else 2 * p.area) for p in parts], width[arterial], arterial_grade
         )
         parts, lines = join_junctions(
             parts, [part for part, _ in found], lines, arterial_spacing, **splitter.near_points(width[arterial])
         )
         roads += [(line, arterial) for line, _ in lines]
-        found, lines = splitter.level([(part, norms.microdistrict_area) for part in parts], width[collector])
+        found, lines = splitter.level(
+            [(part, norms.microdistrict_area) for part in parts], width[collector], collector_grade
+        )
         parts, lines = join_junctions(
             parts, [part for part, _ in found], lines, district_spacing, **splitter.near_points(width[collector])
         )
@@ -628,7 +658,7 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
         # 2. zones
         smallest = min(zone.min_block_area for zone in ratios)
         cell_area = max(min(2.1 * smallest, total / 60), 0.5 * smallest, total / MAX_CELLS)
-        found, lines = splitter.level([(part, cell_area) for part in parts], local_width)
+        found, lines = splitter.level([(part, cell_area) for part in parts], local_width, local_grade)
         cells, _ = join_junctions(
             parts,
             [cell for cell, _ in found],
@@ -661,9 +691,9 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
             for shape in patches:
                 shape, links = patch_holes(shape)
                 solid.append(shape)
-                roads += [(link, _LOCAL_LEVELS[1]) for link in links]
+                kept_streets += [(link, _LOCAL_LEVELS[1]) for link in links]
             goals = [(shape, 1.25 * zone.min_block_area) for shape, zone in zip(solid, zone_of_patch)]
-            found, lines = splitter.level(goals, local_width, at_least=True)
+            found, lines = splitter.level(goals, local_width, local_grade, at_least=True)
             shapes, lines = join_junctions(
                 solid, [shape for shape, _ in found], lines, local_spacing, **splitter.near_points(local_width)
             )
@@ -672,6 +702,20 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
         else:
             shapes, zones = patches, zone_of_patch
 
+    if terrain is not None:
+        # short stubs outside the site stand for the roads that enter it
+        stubs = [LineString([e["point"] - 10 * e["heading"], e["point"]]) for e in entries]
+        others = [line for line, _ in data.inside_roads] + [line for line, _ in kept_streets] + stubs
+        served = [shape for shape, zone in zip(shapes, zones) if zone.kind != _G]
+        stay = drop_steep_streets([(line, grade[level]) for line, level in roads], served, terrain, others)
+        roads = [(part, level) for (_, level), parts_of in zip(roads, stay) for part in parts_of]
+    roads = kept_streets + roads
+    if terrain is not None:
+        steep = sum(terrain.steep_length([line], grade[level]) for line, level in roads)
+        if steep > 0:
+            logger.warning(
+                f"{steep:.0f} m of streets are steeper than norms.max_grades: no gentler way was found to join them"
+            )
     logger.debug(f"{len(shapes)} zones, {len(cells)} cells in {time.perf_counter() - started:.1f} s")
     zones_gdf = gpd.GeoDataFrame({"territory_zone": zones}, geometry=shapes, crs=data.crs)
     roads_gdf = gpd.GeoDataFrame(

@@ -8,7 +8,7 @@ from shapely.affinity import scale
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import linemerge, nearest_points, substring
 
-from genplanner.utils import join_shapes
+from genplanner.utils import extend_linestring, join_shapes
 
 ARTERIAL, DISTRICT = 0, 1
 
@@ -119,17 +119,33 @@ def _smooth_link(a: dict, b: dict) -> LineString:
     return LineString((1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t**2 * p2 + t**3 * p3)
 
 
-def continue_roads(entries: list[dict], site, existing: list[LineString], turn: float = 45) -> list[LineString]:
+def continue_roads(
+    entries: list[dict], site, existing: list[LineString], turn: float = 45, terrain=None, max_grade: float = 0.06
+) -> list[LineString]:
     """
     Lines that continue the entries inside the site.
 
     Opposite entries are joined by a smooth line. An entry without a pair runs straight to the first road or to the
-    opposite border. Lines that would follow another road side by side are left out.
+    opposite border. Lines that would follow another road side by side are left out. With a terrain, a line that climbs
+    more than ``max_grade`` goes round the steep ground if it can.
     """
     lines: list[LineString] = []
 
     def doubles(line):
         return any(line.intersection(other.buffer(60)).length > 250 for other in existing + lines)
+
+    def around_slopes(line):
+        steep = terrain.steep_length([line], max_grade) if terrain is not None else 0
+        if steep == 0:
+            return line
+        way = terrain.route(line.coords[0], line.coords[-1], site, max_grade)
+        if way is None or way.length > 2.5 * line.length or terrain.steep_length([way], max_grade) > 0.7 * steep:
+            return line
+        inside = substring(way, 5, way.length - 5)
+        if way.difference(site).length > 0.02 * way.length or doubles(way):
+            return line
+        crossed = [other for other in existing + lines if inside.intersects(other) and not line.crosses(other)]
+        return line if crossed else way
 
     pairs = []
     for i, a in enumerate(entries):
@@ -145,7 +161,7 @@ def continue_roads(entries: list[dict], site, existing: list[LineString], turn: 
     for _, i, j in sorted(pairs):
         if i in joined or j in joined:
             continue
-        line = _smooth_link(entries[i], entries[j])
+        line = around_slopes(_smooth_link(entries[i], entries[j]))
         if line.difference(site).length > 0.02 * line.length or doubles(line):
             continue
         if any(len(_parts(line.intersection(other))) > 1 for other in existing + lines):
@@ -172,9 +188,20 @@ def continue_roads(entries: list[dict], site, existing: list[LineString], turn: 
         ]
         ray = substring(ray, 0, min((stop for stop in stops if stop > 30), default=ray.length))
         line = LineString([start, *ray.coords[1:]])
-        if line.length > 60 and not doubles(line):
-            lines.append(line)
+        if line.length > 60:
+            line = around_slopes(line)
+            if not doubles(line):
+                lines.append(line)
     return lines
+
+
+def _longer(line: LineString) -> LineString:
+    """The line with its ends moved outwards a little, so that an end on a border cuts it."""
+    grown = scale(line, 1.0005, 1.0005)
+    ends = shapely.get_coordinates(line)[[1, 0, -2, -1]]
+    moved = shapely.get_coordinates(grown)[[0, -1]] - ends[[1, 3]]
+    outwards = ((ends[[1, 3]] - ends[[0, 2]]) * moved).sum(axis=1) > 0
+    return grown if outwards.all() else extend_linestring(line, 1)  # an end of a winding line can move inwards
 
 
 def cut_by_lines(polygon: Polygon, lines: list[LineString], smallest: float) -> list[Polygon]:
@@ -182,7 +209,7 @@ def cut_by_lines(polygon: Polygon, lines: list[LineString], smallest: float) -> 
     crossing = [line for line in lines if line.intersects(polygon)]
     if not crossing:
         return [polygon]
-    longer = [scale(line, 1.0005, 1.0005) for line in crossing]
+    longer = [_longer(line) for line in crossing]
     faces = shapely.get_parts(
         shapely.polygonize(shapely.get_parts(shapely.node(shapely.union_all([polygon.boundary, *longer]))))
     )

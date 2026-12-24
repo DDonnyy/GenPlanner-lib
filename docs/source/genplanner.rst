@@ -193,6 +193,43 @@ Other roads are local and are not continued. Parts of ``roads_gdf`` outside the 
 
 ------------------------------------------------
 
+Terrain
+-------
+
+``elevation`` gives the heights of the ground in metres. It accepts:
+
+- the path of a raster, such as a digital elevation model, in any CRS;
+- a GeoDataFrame of points or contour lines with heights in the column ``elevation`` (another name goes to
+  ``elevation_column``) or in the Z coordinates;
+- a function ``f(x, y)`` that takes coordinate arrays in the CRS of the territory.
+
+.. code-block:: python
+
+   gp = GenPlanner(features_gdf=territory, elevation="dem.tif")
+   blocks, roads = gp.features2terr_zones2blocks()
+
+   blocks["slope"]      # mean slope of the ground, 0.05 is 5%
+   roads["grade_max"]   # steepest grade of the street over 50 m
+
+Rasters need the optional dependency rasterio: ``pip install "genplanner[elevation]"``. Use a model of the ground
+rather than of the surface if you can, because roofs and trees look like slopes.
+
+``slopes`` gives polygons with the slope of the ground in degrees in the column ``slope_deg``. They work without heights
+or together with them; the steeper value then counts for the zones. Heights are the better input: they tell in which
+direction a street climbs.
+
+Streets keep to ``max_grades`` of :class:`~genplanner.PlanningNorms`, and zones avoid ground above ``slope_limits``. Set
+``unbuildable_slope`` to leave steep ground out of the plan altogether:
+
+.. code-block:: python
+
+   norms = PlanningNorms(max_grades=(0.05, 0.06, 0.08), unbuildable_slope=0.2)
+   gp = GenPlanner(features_gdf=territory, elevation="dem.tif", slopes=slope_polygons, norms=norms)
+
+See :doc:`method` for the way the terrain takes part in the generation.
+
+------------------------------------------------
+
 Planning norms
 --------------
 
@@ -303,6 +340,7 @@ Both zoning methods return:
 
 - All geometries are returned in the original input CRS.
 - ``roads_width`` column is always present.
+- With a terrain, zones have the column ``slope``, and with heights roads have ``grade_max``; both are ratios.
 - ``road_lvl`` is ``regulated highway, arterial``, ``regulated highway, district``, ``local road, level 1`` (between
   zones), ``local road, level 2`` (between blocks) or ``user_roads``.
 

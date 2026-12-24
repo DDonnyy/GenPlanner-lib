@@ -1,6 +1,7 @@
 import math
 import os
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -22,6 +23,7 @@ from genplanner.main.init_validation import (
 from genplanner.norms import PlanningNorms
 from genplanner.tasks.outside_roads import road_ranks
 from genplanner.tasks.plan import PlanInput, generate_plan
+from genplanner.tasks.terrain import Terrain
 from genplanner.utils import territory_splitter
 from genplanner.zone_relations.relation_matrix import ZoneRelationMatrix
 from genplanner.zones import FunctionalZone, basic_func_zone
@@ -38,6 +40,7 @@ class GenPlanner:
         territory_to_work_with: Prepared working territory polygons in `local_crs`.
         existing_terr_zones: Prepared existing zones in `local_crs`.
         static_fix_points: Fixed points derived from existing zones (column `fixed_zone`).
+        terrain: Heights and slopes of the ground, or None.
         user_roads: Prepared roads in `local_crs` (column `roads_width` always present).
         source_multipolygon: True if the working territory contains multiple polygons.
         run_name: Run identifier (and log directory prefix).
@@ -64,6 +67,9 @@ class GenPlanner:
         surrounding_roads: gpd.GeoDataFrame | None = None,
         surrounding_zones: gpd.GeoDataFrame | None = None,
         norms: PlanningNorms | None = None,
+        elevation: str | os.PathLike | gpd.GeoDataFrame | Callable | None = None,
+        elevation_column: str = "elevation",
+        slopes: gpd.GeoDataFrame | None = None,
     ):
         """
         Initialize a territory zoning pipeline.
@@ -149,6 +155,18 @@ class GenPlanner:
                 relation matrix, the sanitary gaps and the access distances; the surrounding zones are not returned.
             norms:
                 Planning norms; the default is ``PlanningNorms()``.
+            elevation:
+                Heights of the ground in metres: the path of a raster (a digital elevation model in any CRS, read with
+                the optional dependency rasterio), a GeoDataFrame of points or contour lines with heights in
+                ``elevation_column`` or in their Z coordinates, or a function ``f(x, y)`` of coordinate arrays in the
+                CRS of ``features_gdf``. Streets then avoid grades above ``norms.max_grades``, and zones avoid ground
+                steeper than ``norms.slope_limits``.
+            elevation_column:
+                Column with the heights in ``elevation``.
+            slopes:
+                Polygons with the slope of the ground in degrees in the column ``slope_deg``. They work alone or
+                together with ``elevation``; the steeper value counts for the zones. Alone they do not tell the
+                direction of a slope, so a street on them counts as climbing straight up.
 
         Raises:
             GenPlannerInitError:
@@ -181,6 +199,7 @@ class GenPlanner:
         if norms is not None and not isinstance(norms, PlanningNorms):
             raise ValueError("norms must be a PlanningNorms instance or None")
         self.norms = norms if norms is not None else PlanningNorms()
+        self.terrain = None
         self.surrounding_zones = gpd.GeoDataFrame()
         self.outside_roads = gpd.GeoDataFrame()
         self.existing_terr_zones = gpd.GeoDataFrame()
@@ -193,6 +212,18 @@ class GenPlanner:
             exclude_gdf = gpd.GeoDataFrame()
         if existing_terr_zones is None:
             existing_terr_zones = gpd.GeoDataFrame()
+
+        has_slopes = slopes is not None and len(slopes) > 0
+        if elevation is not None or has_slopes:
+            self.terrain = Terrain.read(
+                features_gdf.to_crs(self.local_crs).union_all(),
+                self.local_crs,
+                elevation,
+                slopes if has_slopes else None,
+                elevation_column,
+                self.original_crs,
+            )
+            exclude_gdf, exclude_buffer = self._with_steep_ground(exclude_gdf, exclude_buffer)
 
         self._create_working_gdf(
             features_gdf=features_gdf,
@@ -237,6 +268,15 @@ class GenPlanner:
             self.run_name = now.strftime("gp_%d%m%y_%H_%M")
         else:
             self.run_name = str(run_name)
+
+    def _with_steep_ground(self, exclude_gdf: gpd.GeoDataFrame, exclude_buffer: float):
+        """Exclusions, already buffered, together with the ground that is too steep to build on."""
+        steepest = self.norms.unbuildable_slope
+        ground = self.terrain.steeper_than(steepest) if steepest is not None else []
+        if not ground:
+            return exclude_gdf, exclude_buffer
+        given = list(exclude_gdf.to_crs(self.local_crs).buffer(exclude_buffer, 2)) if len(exclude_gdf) > 0 else []
+        return gpd.GeoDataFrame(geometry=given + ground, crs=self.local_crs), 0
 
     def _create_working_gdf(
         self,
@@ -301,6 +341,11 @@ class GenPlanner:
             ).reset_index(drop=True)
         else:
             complete_zones = complete_zones.reset_index(drop=True)
+
+        if self.terrain is not None:
+            complete_zones["slope"] = self.terrain.average(complete_zones.geometry.values).round(4)
+            if self.terrain.heights is not None:
+                generated_roads["grade_max"] = self.terrain.grades(generated_roads.geometry.values).round(4)
 
         return complete_zones.to_crs(self.original_crs), generated_roads.to_crs(self.original_crs)
 
@@ -508,6 +553,7 @@ class GenPlanner:
                     if len(self.user_roads) > 0
                     else []
                 ),
+                terrain=self.terrain,
                 split_parcels=split_further,
                 road_widths=dict(config.roads_width_def),
                 simplify=self.simplify_geometry_value,

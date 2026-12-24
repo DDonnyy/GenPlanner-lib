@@ -11,7 +11,7 @@ class PlanningNorms:
     """
     Planning norms used by :class:`~genplanner.GenPlanner`.
 
-    The defaults follow SP 42.13330 and SanPiN 2.2.1/2.1.1.1200-03. Pass other values for regional or local norms;
+    The defaults follow SP 42.13330.2026 and SanPiN 2.2.1/2.1.1.1200-03. Pass other values for regional or local norms;
     the minimum area of a parcel belongs to each :class:`~genplanner.TerritoryZone`.
 
     Attributes:
@@ -24,6 +24,13 @@ class PlanningNorms:
         business_access: Distance from housing to the nearest business zone, m.
         junction_spacing: Shortest distances between junctions on arterial, district and local streets, m
             (SP 42, 8.59). Closer T-junctions from the two sides of a street become one crossing.
+        max_grades: Largest grades of arterial, district and local streets, as a ratio of rise to length (SP 42,
+            table 8.5: 60 ‰ at 80 km/h, 70 ‰ at 60 km/h and 80 ‰). Used when the terrain is known.
+        slope_limits: Slope of the ground, as a ratio, that is too steep for a kind of zone. Ground steeper than half
+            of it already counts as worse. Kinds without a limit can take any slope. SP 18.13330.2019, 5.50, allows
+            at most 5 % on the graded ground of industry; the other values are planning practice.
+        unbuildable_slope: Ground steeper than this ratio is left out of the plan like ``exclude_gdf``. The default
+            None leaves nothing out.
     """
 
     district_area: float = 2_000_000
@@ -33,6 +40,18 @@ class PlanningNorms:
     park_access: float = 400
     business_access: float = 450
     junction_spacing: tuple[float, float, float] = (400, 200, 60)
+    max_grades: tuple[float, float, float] = (0.06, 0.07, 0.08)
+    slope_limits: dict[TerritoryZoneKind, float] = field(
+        default_factory=lambda: {
+            TerritoryZoneKind.RESIDENTIAL: 0.2,
+            TerritoryZoneKind.BUSINESS: 0.2,
+            TerritoryZoneKind.INDUSTRIAL: 0.05,
+            TerritoryZoneKind.TRANSPORT: 0.05,
+            TerritoryZoneKind.SPECIAL: 0.1,
+            TerritoryZoneKind.AGRICULTURE: 0.1,
+        }
+    )
+    unbuildable_slope: float | None = None
 
     def __post_init__(self):
         positive = {
@@ -51,5 +70,15 @@ class PlanningNorms:
         gaps = {TerritoryZoneKind(kind): float(gap) for kind, gap in self.sanitary_gaps.items()}
         if any(not math.isfinite(gap) or gap < 0 for gap in gaps.values()):
             raise ValueError("sanitary_gaps must be non-negative distances")
+        if len(self.max_grades) != 3 or any(not math.isfinite(grade) or grade <= 0 for grade in self.max_grades):
+            raise ValueError("max_grades must contain three positive ratios")
+        limits = {TerritoryZoneKind(kind): float(slope) for kind, slope in self.slope_limits.items()}
+        if any(not math.isfinite(slope) or slope <= 0 for slope in limits.values()):
+            raise ValueError("slope_limits must be positive ratios")
+        if self.unbuildable_slope is not None and (
+            not math.isfinite(self.unbuildable_slope) or self.unbuildable_slope <= 0
+        ):
+            raise ValueError("unbuildable_slope must be a positive ratio or None")
+        object.__setattr__(self, "slope_limits", limits)
         object.__setattr__(self, "sanitary_gaps", gaps)
         object.__setattr__(self, "protected_kinds", tuple(TerritoryZoneKind(kind) for kind in self.protected_kinds))

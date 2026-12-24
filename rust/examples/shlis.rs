@@ -77,6 +77,7 @@ fn main() -> anyhow::Result<()> {
         true,
         "test_run".parse()?,
         2000,
+        None, // flat ground
     )?;
     Ok(())
 }
