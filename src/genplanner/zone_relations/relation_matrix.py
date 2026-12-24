@@ -149,6 +149,9 @@ class ZoneRelationMatrix:
 
         mat = cls.empty(zones_t, default=default)
 
+        # A column of strings stores a missing value as NaN since pandas 3, and as None before.
+        df = df.astype(object).where(df.notna(), None)
+
         if require_symmetric:
             for a in zones_t:
                 for b in zones_t:

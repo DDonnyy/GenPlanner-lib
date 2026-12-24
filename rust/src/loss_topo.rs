@@ -24,7 +24,7 @@ fn topology(
             if i_room != j_room {
                 return usize::MAX;
             }
-            return j_site;
+            j_site
         };
         del_msh_core::elem2group::from_polygon_mesh(
             &voronoi_info.point2cell_idx[..],
@@ -54,8 +54,7 @@ fn topology(
 
 pub fn inverse_map(num_group: usize, site2group: &[usize]) -> Vec<Vec<usize>> {
     let mut group2site = vec![std::collections::BTreeSet::<usize>::new(); num_group];
-    for i_site in 0..site2group.len() {
-        let i_group = site2group[i_site];
+    for (i_site, &i_group) in site2group.iter().enumerate() {
         if i_group == usize::MAX {
             continue;
         }
@@ -88,7 +87,7 @@ fn is_two_room_connected(
     i0_room: usize,
     i1_room: usize,
     site2room: &[usize],
-    room2site: &Vec<Vec<usize>>,
+    room2site: &[Vec<usize>],
     voronoi_info: &VoronoiInfo,
 ) -> bool {
     let mut is_connected = false;
@@ -115,7 +114,7 @@ fn is_two_room_connected(
 fn find_nearest_site(
     i0_room: usize,
     i1_room: usize,
-    room2site: &Vec<Vec<usize>>,
+    room2site: &[Vec<usize>],
     site2xy: &[f32],
 ) -> (usize, usize) {
     let mut pair = (0usize, 0usize);
@@ -144,7 +143,7 @@ pub fn compute_topo_loss(
     site2room: &[usize],
     num_room: usize,
     voronoi_info: &VoronoiInfo,
-    room_connections: &Vec<(usize, usize)>,
+    room_connections: &[(usize, usize)],
 ) -> Result<Tensor> {
     let num_site = site2xy.dims2()?.0;
     let (num_group, site2group, room2group) = topology(voronoi_info, num_room, site2room);
@@ -156,9 +155,9 @@ pub fn compute_topo_loss(
     let mut site2xytrg = site2xy0.clone();
 
     // existing logic: split-fix + required connections
-    for i_room in 0..num_room {
-        assert!(!room2group[i_room].is_empty());
-        if room2group[i_room].len() == 1 {
+    for (i_room, groups) in room2group.iter().enumerate().take(num_room) {
+        assert!(!groups.is_empty());
+        if groups.len() == 1 {
             // the room is in one piece
             let rooms_to_connect: Vec<usize> = {
                 let mut rooms_to_connect = vec![];
@@ -179,7 +178,7 @@ pub fn compute_topo_loss(
                 }
                 // println!("{} {}", i_room, j_room);
                 let (i_site, j_site) = find_nearest_site(i_room, j_room, &room2site, &site2xy0);
-                site2xytrg[i_site * 2 + 0] = site2xy0[j_site * 2 + 0];
+                site2xytrg[i_site * 2] = site2xy0[j_site * 2];
                 site2xytrg[i_site * 2 + 1] = site2xy0[j_site * 2 + 1];
             }
         } else {
@@ -187,7 +186,7 @@ pub fn compute_topo_loss(
             let i_group = {
                 // group to attract other groups
                 let mut i_group = usize::MAX;
-                for &j_group in room2group[i_room].iter() {
+                for &j_group in groups {
                     for &j_site in &group2site[j_group] {
                         // this site has cell
                         if voronoi_info.point2cell_idx[j_site + 1]
@@ -205,17 +204,15 @@ pub fn compute_topo_loss(
             };
             if i_group == usize::MAX {
                 // no cell for this room
-                for ij_group in 0..room2group[i_room].len() {
-                    let j_group = room2group[i_room][ij_group];
+                for &j_group in groups {
                     for &j_site in &group2site[j_group] {
-                        site2xytrg[j_site * 2 + 0] = 0.5;
+                        site2xytrg[j_site * 2] = 0.5;
                         site2xytrg[j_site * 2 + 1] = 0.5;
                     }
                 }
                 continue;
             }
-            for ij_group in 0..room2group[i_room].len() {
-                let j_group = room2group[i_room][ij_group];
+            for &j_group in groups {
                 if i_group == j_group {
                     continue;
                 }
@@ -232,7 +229,7 @@ pub fn compute_topo_loss(
                             dist_min = dist;
                         }
                     }
-                    site2xytrg[j_site * 2 + 0] = pi_min[0];
+                    site2xytrg[j_site * 2] = pi_min[0];
                     site2xytrg[j_site * 2 + 1] = pi_min[1];
                 }
             }
@@ -249,7 +246,7 @@ pub fn compute_topo_loss(
 
 pub fn compute_group_fix_loss(
     site2xy: &Tensor,
-    room2fixed_sites: &Vec<Vec<(f32, f32)>>,
+    room2fixed_sites: &[Vec<(f32, f32)>],
     site2room: &[usize],
 ) -> Result<Tensor> {
     let num_site = site2xy.dims2()?.0;

@@ -17,11 +17,25 @@ from genplanner.utils import (
 )
 from genplanner.zone_relations.forbidden_terr_kind import FORBIDDEN_NEIGHBORHOOD
 from genplanner.zone_relations.relation_matrix import ZoneRelationMatrix
-from genplanner.zones import FunctionalZone
+from genplanner.zones import FunctionalZone, TerritoryZone
 
 logger = config.logger
 
 roads_width_def = config.roads_width_def.copy()
+
+
+def check_zone_column(zones: gpd.GeoDataFrame, name: str) -> gpd.GeoDataFrame:
+    """Rows with a geometry; the column ``territory_zone`` must hold TerritoryZone objects."""
+    if "territory_zone" not in zones.columns:
+        raise GenPlannerInitError(f"`territory_zone` column not found in {name}")
+    if zones.crs is None:
+        raise GenPlannerInitError(f"{name} must have a CRS")
+    zones = zones[zones.geometry.notna() & ~zones.geometry.is_empty]
+    if not zones["territory_zone"].map(lambda zone: isinstance(zone, TerritoryZone)).all():
+        raise GenPlannerInitError(f"`territory_zone` in {name} must contain only TerritoryZone objects")
+    zones = zones[["territory_zone", "geometry"]].copy()
+    zones.geometry = zones.geometry.make_valid()
+    return zones
 
 
 def cut_out_features(
@@ -38,7 +52,7 @@ def cut_out_features(
     exclude_key = exclude_gdf.geometry.normalize().to_wkb()
     exclude_gdf = exclude_gdf.loc[~exclude_key.duplicated()].copy()
     exclude_gdf = exclude_gdf.clip(features_gdf.total_bounds, keep_geom_type=True)
-    exclude_gdf.geometry = exclude_gdf.geometry.buffer(exclude_buffer, resolution=2)
+    exclude_gdf.geometry = exclude_gdf.geometry.buffer(exclude_buffer, 2)
     exclude_gdf = gpd.GeoDataFrame(geometry=[exclude_gdf.union_all()], crs=exclude_gdf.crs)
     return territory_splitter(features_gdf, exclude_gdf, return_splitters=False).reset_index(drop=True)
 
@@ -76,7 +90,7 @@ def cut_by_roads(
     roads_gdf["new_geometry"] = roads_gdf.geometry.apply(geom2multilinestring).explode().apply(explode_linestring)
     roads_gdf = roads_gdf.explode(column="new_geometry", ignore_index=True)
     roads_gdf["geometry"] = roads_gdf["new_geometry"]
-    roads_gdf.drop(columns=["new_geometry"], inplace=True)
+    roads_gdf = roads_gdf.drop(columns=["new_geometry"])
 
     roads_gdf = roads_gdf.sjoin(splitters_centroids, how="inner", predicate="intersects").drop(columns=["index_right"])
     roads_gdf = roads_gdf[~roads_gdf.index.duplicated(keep="first")]
@@ -104,7 +118,7 @@ def add_static_fix_points(
             f"CRS mismatch between features_gdf({features_gdf.crs}) and existing_terr_zones({existing_terr_zones.crs})."
         )
 
-    target = features_gdf.geometry.buffer(-0.1, resolution=1)
+    target = features_gdf.geometry.buffer(-0.1, 1)
     target_boundary = target.boundary.union_all()
 
     rows = []
@@ -114,8 +128,8 @@ def add_static_fix_points(
         if len(ez) == 1:
             rep_pt = geoms.iloc[0].representative_point()
         else:
-            merged = geoms.buffer(merge_radius, resolution=1).union_all()
-            merged = merged.buffer(-merge_radius, resolution=1)
+            merged = geoms.buffer(merge_radius, 1).union_all()
+            merged = merged.buffer(-merge_radius, quad_segs=1)
 
             parts = gpd.GeoSeries([merged], crs=ez.crs).explode(ignore_index=True)
             parts = parts[parts.notna() & (~parts.is_empty)]
@@ -235,6 +249,7 @@ def prepare_fixed_points_and_balance_ratios(
                 raise GenPlannerArgumentError("fixed_points GeoDataFrame must have a CRS.")
             fix_points = fix_points.to_crs(features2split.crs)
 
+    given_zones = set(fix_points["fixed_zone"])
     valid_zones_keys = set(zones_ratio_dict.keys())
 
     if len(static_fix_points) > 0:
@@ -285,6 +300,9 @@ def prepare_fixed_points_and_balance_ratios(
 
         zones_ratio_dict = balanced_ratio_dict
         if len(zero_ratio_zones) > 0 and len(fix_points) > 0:
-            fix_points = fix_points[~fix_points["fixed_zone"].isin(zero_ratio_zones)].copy()
+            complete = fix_points["fixed_zone"].isin(zero_ratio_zones)
+            for zone in given_zones & zero_ratio_zones:
+                logger.warning(f"Fixed points of {zone.name} are ignored: existing zones already fill its share")
+            fix_points = fix_points[~complete].copy()
 
     return fix_points, zones_ratio_dict

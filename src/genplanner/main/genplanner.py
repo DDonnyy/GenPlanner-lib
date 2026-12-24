@@ -16,16 +16,16 @@ from genplanner import config
 from genplanner.errors import GenPlannerArgumentError, GenPlannerInitError
 from genplanner.main.init_validation import (
     add_static_fix_points,
+    check_zone_column,
     cut_by_existing_terr_zones,
     cut_by_roads,
     cut_out_features,
     prepare_fixed_points_and_balance_ratios,
     resolve_relation_matrix,
 )
-from genplanner.tasks import (
-    feature2terr_zones_initial,
-    multi_feature2terr_zones_initial,
-)
+from genplanner.norms import PlanningNorms
+from genplanner.tasks.outside_roads import road_ranks
+from genplanner.tasks.plan import PlanInput, generate_plan
 from genplanner.utils import territory_splitter
 from genplanner.zone_relations.relation_matrix import ZoneRelationMatrix
 from genplanner.zones import FunctionalZone, basic_func_zone
@@ -65,6 +65,9 @@ class GenPlanner:
         max_run_seconds: float | None = 900,
         max_optimization_iterations: int = 2000,
         seed: int | None = None,
+        surrounding_roads: gpd.GeoDataFrame | None = None,
+        surrounding_zones: gpd.GeoDataFrame | None = None,
+        norms: PlanningNorms | None = None,
     ):
         """
         Initialize a territory zoning pipeline.
@@ -121,8 +124,8 @@ class GenPlanner:
                 trade-offs. It does not directly change the final output geometry, but can
                 influence processing.
             parallel:
-                Whether to use multiprocessing for downstream tasks. If disabled or if the
-                machine has fewer than 2 CPUs, execution is forced to single-worker mode.
+                Whether to divide several polygons at a time in threads; the optimizer runs outside the Python
+                interpreter lock. The result does not depend on the number of threads.
             parallel_max_workers:
                 Maximum worker count for parallel execution. If None and parallel is enabled,
                 defaults to `max(1, cpu_count - 1)`.
@@ -138,7 +141,18 @@ class GenPlanner:
             max_optimization_iterations:
                 Maximum iterations for each Rust Voronoi optimization attempt.
             seed:
-                Optional seed for reproducible Voronoi site placement.
+                Optional seed; the same input and seed give the same plan.
+            surrounding_roads:
+                Roads around the territory. Arterial and district roads that reach its border go on inside it and
+                set the top level of the division. The rank of a road comes from the OSM column ``highway``
+                (motorway to secondary: arterial, tertiary: district), else from ``road_lvl``, else from
+                ``roads_width`` compared with ``config.roads_width_def``. Parts of ``roads_gdf`` outside the
+                territory are used in the same way.
+            surrounding_zones:
+                Zones around the territory with the column ``territory_zone``. New zones near them follow the
+                relation matrix, the sanitary gaps and the access distances; the surrounding zones are not returned.
+            norms:
+                Planning norms; the default is ``PlanningNorms()``.
 
         Raises:
             GenPlannerInitError:
@@ -168,6 +182,11 @@ class GenPlanner:
         self.max_run_seconds = max_run_seconds
         self.max_optimization_iterations = max_optimization_iterations
         self.seed = seed
+        if norms is not None and not isinstance(norms, PlanningNorms):
+            raise ValueError("norms must be a PlanningNorms instance or None")
+        self.norms = norms if norms is not None else PlanningNorms()
+        self.surrounding_zones = gpd.GeoDataFrame()
+        self.outside_roads = gpd.GeoDataFrame()
         self.existing_terr_zones = gpd.GeoDataFrame()
         self.static_fix_points = gpd.GeoDataFrame()
         self.territory_to_work_with = gpd.GeoDataFrame()
@@ -190,6 +209,16 @@ class GenPlanner:
             existing_tz_merge_radius=existing_tz_merge_radius,
         )
 
+        if surrounding_zones is not None and len(surrounding_zones) > 0:
+            self.surrounding_zones = check_zone_column(surrounding_zones, "surrounding_zones").to_crs(self.local_crs)
+        outside = [roads for roads in (roads_gdf, surrounding_roads) if roads is not None and len(roads) > 0]
+        if outside:
+            outside = [roads.to_crs(self.local_crs) for roads in outside]
+            for roads in outside:
+                roads["road_rank"] = road_ranks(roads, config.roads_width_def)
+            outside = pd.concat([roads[["road_rank", "geometry"]] for roads in outside], ignore_index=True)
+            self.outside_roads = outside[outside["road_rank"].notna()].explode(ignore_index=True)
+
         self.parallel = bool(parallel)
         self.rust_write_logs = bool(rust_write_logs)
 
@@ -197,7 +226,7 @@ class GenPlanner:
 
         if not self.parallel or cpu_total < 2:
             self.parallel_max_workers = 1
-            logger.info("Parallel execution disabled (ProcessPoolExecutor off).")
+            logger.info("Parallel execution disabled.")
         else:
             if parallel_max_workers is None:
                 self.parallel_max_workers = max(1, cpu_total - 1)
@@ -231,7 +260,10 @@ class GenPlanner:
             raise GenPlannerInitError("No valid geometries in provided territory_gdf GeoDataFrame")
 
         features_gdf = features_gdf.to_crs(self.local_crs)
+        if not features_gdf.geometry.is_valid.all():
+            features_gdf.geometry = features_gdf.geometry.make_valid()
         features_gdf = features_gdf.explode(ignore_index=True)
+        features_gdf = features_gdf[features_gdf.geom_type == "Polygon"].reset_index(drop=True)
 
         if len(exclude_gdf) > 0:
             exclude_gdf = exclude_gdf.to_crs(self.local_crs)
@@ -257,33 +289,8 @@ class GenPlanner:
         self.source_multipolygon = not len(features_gdf) == 1
         self.territory_to_work_with = features_gdf
 
-    def _run(self, initial_func, *args, **kwargs):
-        task_queue = queue.Queue()
-        run_name = f"{self.run_name}/"
-        deadline = time.monotonic() + self.max_run_seconds if self.max_run_seconds is not None else None
-        kwargs.update(
-            {
-                "rust_write_logs": self.rust_write_logs,
-                "simplify": self.simplify_geometry_value,
-                "local_crs": self.local_crs.to_epsg(),
-                "run_name": run_name,
-                "max_optimization_iterations": self.max_optimization_iterations,
-                "deadline": deadline,
-                "seed": self.seed,
-            }
-        )
-        if self.rust_write_logs:
-            log_path = Path(run_name)
-            log_path.mkdir(parents=True, exist_ok=True)
-        task_queue.put((initial_func, args, kwargs))
-        generated_zones, generated_roads = split_queue(
-            task_queue,
-            self.local_crs,
-            parallel=self.parallel,
-            max_workers=self.parallel_max_workers,
-            deadline=deadline,
-        )
-
+    def _finish(self, generated_zones: gpd.GeoDataFrame, generated_roads: gpd.GeoDataFrame):
+        """Add the existing zones and roads and cut the roads out of the zones."""
         complete_zones = pd.concat([generated_zones, self.existing_terr_zones], ignore_index=True)
         generated_roads = pd.concat([generated_roads, self.user_roads], ignore_index=True)
 
@@ -312,18 +319,10 @@ class GenPlanner:
         """
         Generate territorial zones for the prepared territory.
 
-        Runs the full zoning pipeline and produces territorial zone polygons
-        without further subdivision into blocks. The method respects existing
-        territorial zones (if provided at initialization), integrates static
-        fix points derived from them, and balances target ratios accordingly.
-
-        The pipeline performs:
-          - validation and optional adjustment of zone ratios,
-          - validation and merging of fixed points,
-          - resolution of the relation matrix (adjacency/forbidden rules),
-          - task execution (single or multi-feature),
-          - merging of generated and existing zones,
-          - road-based splitting of final geometries.
+        Lays out the main streets, gives zones to small cells between them and
+        joins the cells into territorial zones without further subdivision
+        into blocks. Existing zones reduce the target ratios of the new ones
+        and are included in the result.
 
         Args:
             funczone:
@@ -345,7 +344,8 @@ class GenPlanner:
                   - None: treated as "default".
 
             terr_zones_fix_points:
-                Optional GeoDataFrame of fixed zone anchor points.
+                Optional GeoDataFrame of fixed points. The place of each point
+                belongs to its zone; a zone can have any number of points.
 
                 Required schema:
                   - geometry: Point (all geometries must be Points)
@@ -393,10 +393,9 @@ class GenPlanner:
         """
         Generate territorial zones and subdivide them into blocks.
 
-        Executes the same zoning pipeline as :meth:`features2terr_zones`,
-        but additionally performs subdivision of territorial zone polygons
-        into smaller block polygons according to zone-specific constraints
-        (e.g., minimum block area).
+        Generates zones as :meth:`features2terr_zones` does and divides each
+        of them into blocks. The size of the blocks follows
+        ``min_block_area`` of the zone.
 
         All preprocessing steps, validation rules, relation matrix handling,
         fixed point integration, and existing zone balancing are identical
@@ -432,9 +431,8 @@ class GenPlanner:
                 A pair ``(blocks_gdf, roads_gdf)`` in the original input CRS:
 
                   - blocks_gdf:
-                        Subdivided polygons after the additional block-splitting
-                        stage (may include both zone-level and block-level outputs,
-                        depending on downstream logic).
+                        Blocks with the zone they belong to, including existing
+                        zones (if provided).
                   - roads_gdf:
                         Road geometries used/generated during splitting.
 
@@ -488,11 +486,45 @@ class GenPlanner:
 
         relation_matrix = resolve_relation_matrix(new_funczone, relation_matrix)
 
-        args = self.territory_to_work_with, new_funczone, relation_matrix, new_fixed_zones, split_further
-
-        if self.source_multipolygon:
-            return self._run(multi_feature2terr_zones_initial, *args)
-        return self._run(feature2terr_zones_initial, *args)
+        given = set(terr_zones_fix_points["fixed_zone"]) if terr_zones_fix_points is not None else set()
+        points = list(zip(new_fixed_zones["fixed_zone"], new_fixed_zones["geometry"])) if len(new_fixed_zones) else []
+        around = [zones for zones in (self.existing_terr_zones, self.surrounding_zones) if len(zones) > 0]
+        run_name = f"{self.run_name}/"
+        if self.rust_write_logs:
+            Path(run_name).mkdir(parents=True, exist_ok=True)
+        zones, roads = generate_plan(
+            PlanInput(
+                polygons=list(self.territory_to_work_with.geometry),
+                ratios=new_funczone.zones_ratio,
+                relations=relation_matrix,
+                norms=self.norms,
+                crs=self.local_crs,
+                fixed_points=[(zone, point) for zone, point in points if zone in given],
+                continued_points=[(zone, point) for zone, point in points if zone not in given],
+                surroundings=[pair for zones in around for pair in zip(zones["territory_zone"], zones.geometry)],
+                outside_roads=(
+                    list(zip(self.outside_roads.geometry, self.outside_roads["road_rank"].astype(int)))
+                    if len(self.outside_roads) > 0
+                    else []
+                ),
+                inside_roads=(
+                    list(zip(self.user_roads.geometry, self.user_roads["roads_width"]))
+                    if len(self.user_roads) > 0
+                    else []
+                ),
+                split_parcels=split_further,
+                road_widths=dict(config.roads_width_def),
+                simplify=self.simplify_geometry_value,
+                max_iterations=self.max_optimization_iterations,
+                write_logs=self.rust_write_logs,
+                run_name=run_name,
+                deadline=time.monotonic() + self.max_run_seconds if self.max_run_seconds is not None else None,
+                seed=self.seed,
+                workers=self.parallel_max_workers,
+            )
+        )
+        zones["func_zone"] = new_funczone
+        return self._finish(zones, roads)
 
     # def split_features(
     #     self, zones_ratio_dict: dict = None, zones_n: int = None, roads_width=None, fixed_zones: gpd.GeoDataFrame = None

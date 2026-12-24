@@ -1,3 +1,7 @@
+.. meta::
+   :title: Logging, road widths, seeds and time limits
+   :description: Global defaults and run options of GenPlanner: logging level, road widths, point pool, random seed, iteration and time limits.
+
 Configuration
 =============
 
@@ -20,8 +24,12 @@ application needs different defaults.
    meters in the projected working CRS.
 
 ``change_logger_lvl(level)``
-   Replace the Loguru sink on stderr. Accepted levels are ``TRACE``, ``DEBUG``,
-   ``INFO``, ``WARN``, and ``ERROR``.
+   Write GenPlanner messages of this level and above to standard error
+   (``INFO`` by default). Accepted levels are ``TRACE``, ``DEBUG``, ``INFO``,
+   ``WARNING``, and ``ERROR``. Sinks that your application added to Loguru stay
+   as they are. If the application sets up Loguru before importing GenPlanner,
+   GenPlanner adds no sink until this method is called. ``DEBUG`` also shows
+   split attempts that failed and were repeated.
 
 Example::
 
@@ -31,11 +39,10 @@ Example::
 
 Planner-specific options such as ``parallel``, ``roads_extend_distance``, and
 ``simplify_geometry_value`` are arguments to :class:`genplanner.GenPlanner`.
-Pass ``seed=7`` to ``GenPlanner`` to repeat Voronoi site placement with the same
-inputs and runtime settings. Without ``seed``, each split uses a fresh random
-seed.
-``max_optimization_iterations`` limits each Voronoi optimization attempt
-(default: 2000). ``max_run_seconds`` stops generation after 900 seconds by
-default and raises ``TimeoutError`` with the number of completed tasks. Pass
-``None`` to disable this limit. The time budget starts after input
+Pass ``seed=7`` to ``GenPlanner`` to repeat a plan with the same inputs. Without
+``seed``, each run gives another plan.
+``max_optimization_iterations`` limits each Voronoi optimization attempt.
+Divisions into equal parts never need more than 300 iterations, so only smaller
+values change them. ``max_run_seconds`` stops generation after 900 seconds by
+default and raises ``TimeoutError``. Pass ``None`` to disable this limit. The time budget starts after input
 preprocessing and does not return partial zones.

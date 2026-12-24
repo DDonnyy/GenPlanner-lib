@@ -8,6 +8,10 @@
 *.yaml text eol=lf
 *.cff text eol=lf
 uv.lock text eol=lf
+*.json text eol=lf
+*.rs text eol=lf
+*.txt text eol=lf
+rust/Cargo.lock text eol=lf
 Makefile text eol=lf
 .gitignore text eol=lf
 

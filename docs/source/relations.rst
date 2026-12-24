@@ -1,3 +1,7 @@
+.. meta::
+   :title: Set which zones may be neighbours
+   :description: Relation matrix of GenPlanner: forbidden and required neighbours between territorial zones, from pairs, zone kinds or a pandas table.
+
 Zone Relations
 ==============
 

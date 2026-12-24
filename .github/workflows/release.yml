@@ -1,55 +1,94 @@
 name: Release
 
+# Automated releases driven by Conventional Commits (python-semantic-release).
+# Runs only in the official DDonnyy/GenPlanner-lib repository, after Tests and Coverage
+# succeeds for a push to main. The release commit may include [skip ci], so docs
+# deployment is chained from this workflow instead of from push events.
+#
+# GenPlanner ships a compiled Rust extension (genplanner._rust, PyO3 abi3), so the release
+# builds one wheel per platform (valid for every supported CPython) plus the sdist.
+#
+# A manual run (workflow_dispatch) builds and publishes a release tag that already exists on main: for a
+# release whose version commit and tag were made but whose automatic run stopped before publishing.
+# Its attestations input publishes without PyPI attestations when Sigstore cannot sign; automatic runs always sign.
+
 on:
   workflow_run:
     workflows: ["Tests and Coverage"]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag on main to build and publish, e.g. v3.2.0"
+        required: true
+        type: string
+      attestations:
+        description: "Sign the distributions with PyPI attestations (turn off only while Sigstore is down)"
+        required: false
+        default: true
+        type: boolean
 
-permissions:
-  contents: read
-
+# Do not run concurrent releases; let an in-flight release finish first.
 concurrency:
   group: release
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   version:
     if: >
-      github.repository == 'DDonnyy/GenPlanner-lib' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main'
+      github.repository == 'DDonnyy/GenPlanner-lib' && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == 'main'
+        )
+      )
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: write # push the version commit + tag and create the GitHub Release
     outputs:
-      released: ${{ steps.release.outputs.released }}
-      tag: ${{ steps.release.outputs.tag }}
+      released: ${{ steps.release.outputs.released || steps.existing.outputs.released }}
+      tag: ${{ steps.release.outputs.tag || steps.existing.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
           ref: main
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Ensure this commit passed tests
+          fetch-depth: 0 # full history + tags are required to compute the next version
+
+      - name: Ensure tested commit is still main
+        if: github.event_name == 'workflow_run'
         env:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
         run: test "$(git rev-parse HEAD)" = "$TESTED_SHA"
-      - uses: actions/setup-python@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Use current Rust toolchain
+
+      - name: Use current stable Rust
         run: |
           rustup update stable
           rustup default stable
-          cargo --version
+
       - name: Install Python Semantic Release
+        if: github.event_name == 'workflow_run'
         run: python -m pip install 'python-semantic-release==9.21.1'
+
+      # Bumps pyproject.toml, rust/Cargo.toml, _version.py, Cargo.lock and CITATION.cff, updates CHANGELOG.md,
+      # commits, tags, builds the sdist (build_command) and creates the GitHub Release.
       - name: Python Semantic Release
         id: release
+        if: github.event_name == 'workflow_run'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           before="$(git rev-parse HEAD)"
           semantic-release version
           after="$(git rev-parse HEAD)"
@@ -61,8 +100,43 @@ jobs:
             echo "released=true" >> "$GITHUB_OUTPUT"
             echo "tag=$tag" >> "$GITHUB_OUTPUT"
           fi
+
+      # Manual run: the tag must be on main and carry its own version; build its sdist and make the GitHub
+      # Release from its CHANGELOG section unless it exists.
+      - name: Existing release tag
+        id: existing
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          git rev-parse -q --verify "refs/tags/$TAG^{commit}" > /dev/null
+          git merge-base --is-ancestor "refs/tags/$TAG" HEAD
+          git checkout -q "refs/tags/$TAG"
+          version="$(python - <<'PY'
+          import tomllib
+          print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])
+          PY
+          )"
+          test "v$version" = "$TAG"
+          python -m pip install 'maturin>=1.9,<2.0'
+          maturin sdist --out dist
+          python scripts/check_sdist_metadata.py dist/*.tar.gz
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            previous="$(git describe --tags --abbrev=0 --match 'v*' "$TAG^")"
+            awk -v head="## $TAG " 'index($0, head) == 1 {on = 1; print; next} on && /^## v/ {exit} on {print}' \
+              CHANGELOG.md > notes.md
+            test -s notes.md
+            url="https://github.com/$GITHUB_REPOSITORY/compare/$previous...$TAG"
+            printf '\n---\n\n**Detailed Changes**: [%s...%s](%s)\n' "$previous" "$TAG" "$url" >> notes.md
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md
+          fi
+          echo "released=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
       - name: Upload source distribution
-        if: steps.release.outputs.released == 'true'
+        if: steps.release.outputs.released == 'true' || steps.existing.outputs.released == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: sdist
@@ -70,6 +144,7 @@ jobs:
           if-no-files-found: error
 
   wheels:
+    name: Wheel (${{ matrix.os }}, ${{ matrix.target }})
     needs: version
     if: needs.version.outputs.released == 'true'
     runs-on: ${{ matrix.os }}
@@ -78,71 +153,107 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            python-version: "3.11"
-            python-tag: cp311-cp311
+            target: x86_64
           - os: ubuntu-latest
-            python-version: "3.12"
-            python-tag: cp312-cp312
+            target: aarch64
           - os: windows-latest
-            python-version: "3.11"
-          - os: windows-latest
-            python-version: "3.12"
-          - os: macos-latest
-            python-version: "3.11"
-          - os: macos-latest
-            python-version: "3.12"
+            target: x64
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout release tag
+        uses: actions/checkout@v4
         with:
           ref: ${{ needs.version.outputs.tag }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        if: matrix.os != 'ubuntu-latest'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
-      - name: Build manylinux wheel
-        if: matrix.os == 'ubuntu-latest'
+          python-version: "3.11"
+
+      - name: Build abi3 wheel
         uses: PyO3/maturin-action@v1
         with:
           command: build
-          args: --release --out dist -i /opt/python/${{ matrix.python-tag }}/bin/python
+          target: ${{ matrix.target }}
+          args: --release --out dist
           manylinux: auto
-      - name: Build Windows/macOS wheel
-        if: matrix.os != 'ubuntu-latest'
-        uses: PyO3/maturin-action@v1
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@v4
         with:
-          command: build
-          args: --release --out dist -i python
-          manylinux: off
-      - uses: actions/upload-artifact@v4
+          name: wheel-${{ matrix.os }}-${{ matrix.target }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  # Built on Linux with Zig as the linker: hosted macOS runners are often unavailable, and a job no runner takes
+  # is cancelled after 15 minutes, which stopped releases. The crate has no C dependencies and needs no macOS SDK.
+  macos-wheels:
+    name: Wheel (macOS, ${{ matrix.target }})
+    needs: version
+    if: needs.version.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
         with:
-          name: wheels-${{ matrix.os }}-py${{ matrix.python-version }}
+          ref: ${{ needs.version.outputs.tag }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build abi3 wheel
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add "$TARGET"
+          python -m pip install 'maturin[zig]>=1.9,<2.0'
+          maturin build --release --zig --target "$TARGET" --out dist
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.target }}
           path: dist/*.whl
           if-no-files-found: error
 
   publish:
-    needs: [version, wheels]
+    needs: [version, wheels, macos-wheels]
     if: needs.version.outputs.released == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      id-token: write
-      actions: read
+      contents: write # attach distributions to the GitHub Release
+      id-token: write # OIDC for PyPI Trusted Publishing
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Download wheels
+        uses: actions/download-artifact@v4
         with:
-          pattern: wheels-*
+          pattern: wheel-*
           path: dist
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+
+      - name: Download sdist
+        uses: actions/download-artifact@v4
         with:
           name: sdist
           path: dist
-      - name: Attach distributions to GitHub release
+
+      - name: Attach distributions to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.version.outputs.tag }}
         run: gh release upload "$RELEASE_TAG" dist/* --clobber
+
       - name: Publish to PyPI (Trusted Publishing)
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          attestations: ${{ github.event_name != 'workflow_dispatch' || inputs.attestations }}

@@ -1,3 +1,6 @@
+// The input is copied from an optimizer log, so its numbers keep the logged digits.
+#![allow(clippy::excessive_precision, clippy::type_complexity)]
+
 use genplanner_rust::optimize_zoning;
 
 fn problem() -> (

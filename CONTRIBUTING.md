@@ -1,7 +1,7 @@
 # Contributing to GenPlanner
 
 GenPlanner uses Conventional Commits and releases from the `main` branch of
-`DDonnyy/GenPlanner-lib`. Python 3.11 and 3.12 are supported. The package has a
+`DDonnyy/GenPlanner-lib`. Python 3.11–3.14 are supported. The package has a
 Rust extension, so local installation also needs a Rust toolchain.
 
 ## Local workflow
@@ -15,6 +15,7 @@ The main checks are:
 | Coverage XML | `make coverage-xml` |
 | Formatting | `make format-check` |
 | Lint | `make lint` |
+| Rust format, clippy and tests | `make rust-check` |
 | Documentation | `make docs` |
 | Build | `make build` |
 | Next release preview | `make version-next` |
@@ -37,10 +38,16 @@ joins adjacent lines in one paragraph when it writes the changelog and release
 notes.
 
 After `Tests and Coverage` succeeds on `main`, the `Release` workflow updates
-`pyproject.toml`, `rust/Cargo.toml`, `CITATION.cff`, and `CHANGELOG.md`, creates a
-tag and GitHub release, builds wheels for Linux, Windows, and macOS, and publishes
+`pyproject.toml`, `rust/Cargo.toml`, both lock files, `src/genplanner/_version.py`,
+`CITATION.cff`, and `CHANGELOG.md`, creates a tag and GitHub release, builds one
+abi3 wheel per platform (Linux x86-64 and ARM, Windows, and macOS cross-built on
+Linux), and publishes
 to PyPI through Trusted Publishing. The `Docs` workflow then deploys through
 GitHub Pages Actions. Do not change the version or create release tags manually.
+
+If a tag exists but its run stopped before PyPI, run the `Release` workflow by hand
+from `main` with that tag. Turn its `attestations` input off only while Sigstore
+cannot sign.
 
 The PyPI Trusted Publisher is configured for repository `DDonnyy/GenPlanner-lib`
 and workflow `release.yml`. GitHub Pages should retain **Source: GitHub Actions**.

@@ -1,3 +1,7 @@
+.. meta::
+   :title: Define territorial zones and target area shares
+   :description: Zone classes of GenPlanner: territorial zones with the smallest block area, functional zones with target area shares, and ready presets.
+
 Zoning Primitives
 =================
 

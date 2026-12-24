@@ -3,6 +3,7 @@ import math
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import shapely
 from numpy import ndarray
 from scipy.stats.qmc import PoissonDisk
 from shapely import LineString, MultiLineString, MultiPolygon, Point, Polygon
@@ -213,3 +214,9 @@ def extend_linestring(line: LineString, distance: float = 1.0) -> LineString:
 
     new_coords = [new_start] + list(line.coords[1:-1]) + [new_end]
     return LineString(new_coords)
+
+
+def join_shapes(shapes):
+    """Union without the hairline gaps between the shapes."""
+    # a mitred buffer of the union needs the grid: noise in the vertices can make it empty or invalid
+    return shapely.union_all(shapes, grid_size=0.01).buffer(0.5, join_style="mitre").buffer(-0.5, join_style="mitre")

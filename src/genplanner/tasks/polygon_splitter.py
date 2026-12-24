@@ -33,6 +33,7 @@ from genplanner.utils import (
 )
 from genplanner.zones.abc_zone import Zone
 
+logger = config.logger
 roads_width_def = config.roads_width_def.copy()
 
 GLOBAL_POINT_POOL_SEED = config.point_pool_seed
@@ -327,31 +328,29 @@ def _validate_polygon(polygon_to_split, *, run_name: str | None = None) -> tuple
             run_name=run_name,
         )
 
+    return patch_holes(polygon_to_split)
+
+
+def patch_holes(polygon: Polygon) -> tuple[Polygon, list[LineString]]:
+    """Join each hole to the outline by a narrow corridor and return the lines of these corridors."""
+    corridor = roads_width_def.get("local road") / 2
     new_roads = []
-
-    def patch_polygon_interior(polygon: Polygon, patch_line_width=1) -> Polygon:
+    inner_geoms = [Polygon(ring) for ring in polygon.interiors]
+    while len(inner_geoms) > 0:
+        lines = []
+        for i in range(len(inner_geoms)):
+            all_but_cur = inner_geoms.copy()
+            poly = all_but_cur.pop(i)
+            fix_road = LineString(nearest_points(poly, GeometryCollection(all_but_cur + [polygon.exterior])))
+            new_roads.append(fix_road)
+            lines.append(fix_road.buffer(corridor, quad_segs=2).exterior)
+        polygons = list(polygonize(unary_union([geom2multilinestring(polygon)] + lines)))
+        # a corridor may cover the representative point; the largest face inside the polygon is then the rest of it
+        faces = [face for face in polygons if polygon.contains(face.representative_point())]
+        repr_point = polygon.representative_point()
+        polygon = max(faces, key=lambda face: (face.contains(repr_point), face.area))
         inner_geoms = [Polygon(ring) for ring in polygon.interiors]
-        while len(inner_geoms) > 0:
-            lines = []
-            for i in range(len(inner_geoms)):
-                all_but_cur = inner_geoms.copy()
-                poly = all_but_cur.pop(i)
-                fix_road = LineString(nearest_points(poly, GeometryCollection(all_but_cur + [polygon.exterior])))
-                new_roads.append(fix_road)
-                lines.append(fix_road.buffer(patch_line_width, resolution=2).exterior)
-            polygons = list(polygonize(unary_union([geom2multilinestring(polygon)] + lines)))
-            repr_point = polygon.representative_point()
-            for poly in polygons:
-                if poly.contains(repr_point):
-                    polygon = poly
-                    break
-            inner_geoms = [Polygon(ring) for ring in polygon.interiors]
-        return polygon
-
-    if len(polygon_to_split.interiors) != 0:
-        polygon_to_split = patch_polygon_interior(polygon_to_split, roads_width_def.get("local road"))
-
-    return polygon_to_split, new_roads
+    return polygon, new_roads
 
 
 def split_polygon(
@@ -408,9 +407,10 @@ def split_polygon(
 
     bounds = normalized_polygon.bounds
 
-    normalized_polygon = (
-        Polygon(normalize_coords(normalized_polygon.exterior.coords, bounds)).simplify(geom_simplify_tol).buffer(0)
-    )
+    normalized_polygon = Polygon(normalize_coords(normalized_polygon.exterior.coords, bounds))
+    simplified = normalized_polygon.simplify(geom_simplify_tol).buffer(0)
+    if isinstance(simplified, Polygon) and not simplified.is_empty:  # simplification can break a narrow neck
+        normalized_polygon = simplified
 
     normalized_border = [round(v, 8) for xy in normalized_polygon.exterior.normalize().coords[::-1] for v in xy]
 
@@ -462,7 +462,7 @@ def split_polygon(
         if normalize_rotation:
             p0 = rotate_coords(p0, pivot_point, +angle_rad2rotate)
             p1 = rotate_coords(p1, pivot_point, +angle_rad2rotate)
-        line_coords = np.stack([p0, p1], axis=1)
+        line_coords = np.stack([p0, p1], axis=1).reshape(-1, 2, 2)  # also without any road
         road_geoms = linestrings(line_coords).tolist()
         return gpd.GeoDataFrame(geometry=road_geoms + roads_lines, crs=local_crs)
 
@@ -524,7 +524,8 @@ def split_polygon(
                 voronoi_coords = rotate_coords(voronoi_coords, pivot_point, +angle_rad2rotate)
 
             voronoi_points = points(voronoi_coords)
-            voronoi_polys = list(voronoi_polygons(MultiPoint(voronoi_points)).geoms)
+            # without extend_to the diagram ends near the sites and distant corners of the polygon are lost
+            voronoi_polys = list(voronoi_polygons(MultiPoint(voronoi_points), extend_to=polygon_to_split).geoms)
 
             zones_gdf = _zones_from_voronoi(voronoi_polys, voronoi_points, point2zone_list, local_crs)
 
@@ -571,7 +572,7 @@ def split_polygon(
         except TimeoutError:
             raise
         except RuntimeError as e:
-            print(f"[{attempt_run_name} seed={attempt_seed}] {e}")
+            logger.debug(f"[{attempt_run_name} seed={attempt_seed}] split attempt failed: {e}")
             continue
         except Exception as e:
             raise RuntimeError(f"[{attempt_run_name}] {e}") from e
@@ -580,6 +581,7 @@ def split_polygon(
     if len(best_zones) > 0:
         return best_zones[["zone", "geometry"]], best_roads
 
+    logger.debug(f"[{run_name}] all split attempts failed; the polygon stays whole as {fallback_zone_name}")
     fallback = gpd.GeoDataFrame(geometry=[polygon_to_split], crs=local_crs)
     fallback["zone"] = fallback_zone_name
     empty_roads = gpd.GeoDataFrame()

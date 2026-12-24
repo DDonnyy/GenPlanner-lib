@@ -1,6 +1,17 @@
 name: Docs
 
+# The site is deployed right after a push to main that changes the docs or the code, without waiting for the tests,
+# and again after every Release run, so a new version number reaches the pages (the release commit carries
+# [skip ci] and does not trigger the push event).
+
 on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "src/**"
+      - "pyproject.toml"
+      - ".github/workflows/docs.yml"
   pull_request:
     branches: [main]
     paths:
@@ -20,7 +31,7 @@ jobs:
   build:
     if: >
       github.event_name == 'pull_request' ||
-      (github.repository == 'DDonnyy/GenPlanner-lib' && github.event_name == 'workflow_dispatch') ||
+      (github.repository == 'DDonnyy/GenPlanner-lib' && contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name)) ||
       (
         github.repository == 'DDonnyy/GenPlanner-lib' &&
         github.event.workflow_run.conclusion == 'success' &&

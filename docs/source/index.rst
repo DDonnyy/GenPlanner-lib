@@ -1,3 +1,7 @@
+.. meta::
+   :title: GenPlanner: generate territorial zones, city blocks and roads for a site in Python
+   :description: Python library that divides a site into territorial zones with target area shares, city blocks and roads, using GeoPandas data and a differentiable Voronoi optimizer in Rust.
+
 .. image:: _static/logo_full.png
    :alt: GenPlanner logo
    :align: center
@@ -40,8 +44,10 @@ It combines:
 - optional fixed spatial anchors
 - integration of existing zones
 - road-based splitting
-- MILP-based multi-feature allocation
-- geometric optimization via Voronoi splitting
+- main streets that continue the roads around the site
+- block sizes that depend on the zone
+- planning norms: sanitary gaps, access to parks, sizes of districts
+- a Voronoi optimizer and zone assignment in Rust
 
 ------------------------------------------------
 
@@ -55,7 +61,8 @@ Installation
 
    pip install genplanner
 
-Python 3.11 and 3.12 are supported.
+GenPlanner supports Python 3.11–3.14 on Linux, macOS and Windows. Wheels contain the compiled extension, so ``pip``
+needs no compiler; building from a source checkout requires a Rust toolchain (`rustup <https://rustup.rs>`__).
 
 
 Minimal example
@@ -126,11 +133,17 @@ Documentation
    :caption: Guide
 
    genplanner
+   method
    zones
    relations
    errors
    configuration
    citing
+
+------------------------------------------------
+
+AI assistants can read `llms.txt <https://ddonnyy.github.io/GenPlanner-lib/llms.txt>`__, a list of tasks and the names
+that solve them, and `llms-full.txt <https://ddonnyy.github.io/GenPlanner-lib/llms-full.txt>`__ with all pages.
 
 ------------------------------------------------
 

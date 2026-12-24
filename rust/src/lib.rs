@@ -1,3 +1,4 @@
+mod assign;
 mod loss_topo;
 mod polygonmesh2_to_areas;
 mod polygonmesh2_to_cogs;
@@ -17,6 +18,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 
 #[pyfunction]
+#[allow(clippy::too_many_arguments)] // the keyword arguments of the Python function
 #[pyo3(signature = (
     boundary_xy,
     generator_points_xy,
@@ -30,6 +32,7 @@ use std::io::{BufWriter, Write};
     max_iterations = 2000
 ))]
 fn optimize_territory_zoning(
+    py: Python<'_>,
     boundary_xy: Vec<f32>,
     generator_points_xy: Vec<f32>,
     point2zone: Vec<usize>,
@@ -41,19 +44,22 @@ fn optimize_territory_zoning(
     run_name: String,
     max_iterations: usize,
 ) -> PyResult<(Vec<f32>, Vec<Vec<f32>>)> {
-    let result = panic::catch_unwind(|| {
-        optimize_zoning(
-            boundary_xy,
-            generator_points_xy,
-            point2zone,
-            point_fixed_mask,
-            zone_target_area,
-            zone_neighbors,
-            zone_forbidden,
-            write_logs,
-            run_name,
-            max_iterations,
-        )
+    // other Python threads run while Rust computes
+    let result = py.detach(|| {
+        panic::catch_unwind(|| {
+            optimize_zoning(
+                boundary_xy,
+                generator_points_xy,
+                point2zone,
+                point_fixed_mask,
+                zone_target_area,
+                zone_neighbors,
+                zone_forbidden,
+                write_logs,
+                run_name,
+                max_iterations,
+            )
+        })
     });
     match result {
         Ok(Ok(value)) => Ok(value),
@@ -75,9 +81,135 @@ fn optimize_territory_zoning(
     }
 }
 
+/// Pairs of cells as a symmetric list of neighbours per cell.
+fn pairs_to_lists(pairs: &[(usize, usize)], cells: usize) -> anyhow::Result<Vec<Vec<usize>>> {
+    let mut lists = vec![Vec::new(); cells];
+    for &(a, b) in pairs {
+        anyhow::ensure!(a < cells && b < cells, "pair ({a}, {b}) is out of range");
+        if a != b {
+            lists[a].push(b);
+            lists[b].push(a);
+        }
+    }
+    for list in &mut lists {
+        list.sort_unstable();
+        list.dedup();
+    }
+    Ok(lists)
+}
+
+/// Who, what, near, weight, pairs of cells within reach, cells with such a zone within reach outside the plan.
+type RuleArgs = (
+    Vec<usize>,
+    Vec<usize>,
+    bool,
+    f64,
+    Vec<(usize, usize)>,
+    Vec<usize>,
+);
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)] // the keyword arguments of the Python function
+#[pyo3(signature = (
+    cell_area, district, adjacent, cost, affinity, forbidden, wanted, target_area, min_area, locked, rules, seed,
+    steps_per_cell = 100, starts = 8, threads = 1
+))]
+fn assign_zones(
+    py: Python<'_>,
+    cell_area: Vec<f64>,
+    district: Vec<usize>,
+    adjacent: Vec<(usize, usize)>,
+    cost: Vec<Vec<f64>>,
+    affinity: Vec<Vec<f64>>,
+    forbidden: Vec<(usize, usize)>,
+    wanted: Vec<(usize, usize)>,
+    target_area: Vec<f64>,
+    min_area: Vec<f64>,
+    locked: Vec<(usize, usize)>,
+    rules: Vec<RuleArgs>,
+    seed: u64,
+    steps_per_cell: usize,
+    starts: usize,
+    threads: usize,
+) -> PyResult<(Vec<usize>, Vec<usize>)> {
+    let problem = || -> anyhow::Result<assign::Problem> {
+        let (n, z) = (cell_area.len(), target_area.len());
+        anyhow::ensure!(
+            n > 0 && z > 0,
+            "at least one cell and one zone are required"
+        );
+        anyhow::ensure!(
+            district.len() == n && cost.len() == n,
+            "every cell needs a district and costs"
+        );
+        anyhow::ensure!(
+            cost.iter().all(|row| row.len() == z)
+                && affinity.len() == z
+                && affinity.iter().all(|row| row.len() == z)
+                && min_area.len() == z,
+            "costs, affinity and minimum areas must cover every zone"
+        );
+        anyhow::ensure!(
+            cell_area
+                .iter()
+                .chain(&target_area)
+                .chain(&min_area)
+                .all(|&a| a.is_finite() && a > 0.0),
+            "areas must be positive"
+        );
+        let mut banned = vec![vec![false; z]; z];
+        for &(a, b) in forbidden.iter().chain(&wanted) {
+            anyhow::ensure!(a < z && b < z, "zone pair ({a}, {b}) is out of range");
+        }
+        for &(a, b) in &forbidden {
+            banned[a][b] = true;
+            banned[b][a] = true;
+        }
+        let mut fixed = vec![assign::FREE; n];
+        for &(cell, zone) in &locked {
+            anyhow::ensure!(
+                cell < n && zone < z,
+                "locked cell ({cell}, {zone}) is out of range"
+            );
+            fixed[cell] = zone;
+        }
+        let mask = |zones: &[usize]| (0..z).map(|k| zones.contains(&k)).collect::<Vec<bool>>();
+        let rules = rules
+            .iter()
+            .map(|(who, what, near, weight, pairs, outside)| {
+                Ok(assign::Rule {
+                    who: mask(who),
+                    what: mask(what),
+                    near: *near,
+                    weight: *weight,
+                    reach: pairs_to_lists(pairs, n)?,
+                    outside: (0..n).map(|i| outside.contains(&i)).collect(),
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(assign::Problem {
+            adjacent: pairs_to_lists(&adjacent, n)?,
+            area: cell_area,
+            district,
+            cost,
+            affinity,
+            forbidden: banned,
+            wanted,
+            target: target_area,
+            min_area,
+            locked: fixed,
+            rules,
+        })
+    };
+    let problem =
+        problem().map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
+    Ok(py.detach(|| assign::assign(&problem, seed, steps_per_cell, starts, threads)))
+}
+
 #[pymodule]
 fn _rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(optimize_territory_zoning, m)?)?;
+    m.add_function(wrap_pyfunction!(assign_zones, m)?)?;
     Ok(())
 }
 
@@ -138,6 +270,7 @@ fn open_jsonl(path: &str) -> anyhow::Result<BufWriter<File>> {
     Ok(BufWriter::new(f))
 }
 
+#[allow(clippy::too_many_arguments)] // mirrors optimize_territory_zoning
 pub fn optimize_zoning(
     boundary_xy: Vec<f32>,         // Границы полигона
     generator_points_xy: Vec<f32>, // Движимые и зафиксированные точки
@@ -292,6 +425,33 @@ pub fn optimize_zoning(
     let min_lr = 0.002;
     let lr_decay_start_iter = num_iterations / 2;
 
+    // Sites can coincide, or a bisector can hit a vertex, on the way to a good division. Moving the free sites by
+    // about 1/10000 of the polygon gets past such a position; a degenerate start is still an error.
+    let voronoi_or_nudge = |iter_idx: usize| -> anyhow::Result<(Tensor, VoronoiInfo)> {
+        let mut nudges = 0;
+        loop {
+            let diagram = voronoi2::voronoi(&boundary_xy, &generator_points_xy, |i_site| {
+                point2zone[i_site] != usize::MAX
+            });
+            if diagram.is_ok() || iter_idx == 0 || nudges == 5 {
+                return diagram;
+            }
+            nudges += 1;
+            let mut xy = generator_points_xy.flatten_all()?.to_vec1::<f32>()?;
+            for &i_site in &movable_sites {
+                for axis in 0..2 {
+                    let phase = (i_site * 2 + axis + 7 * nudges + iter_idx) as f32;
+                    xy[i_site * 2 + axis] += 1e-4 * (phase * 12.9898).sin();
+                }
+            }
+            generator_points_xy.set(&Tensor::from_vec(
+                xy,
+                (num_sites, 2),
+                &candle_core::Device::Cpu,
+            )?)?;
+        }
+    };
+
     for iter_idx in 0..num_iterations {
         let learning_rate = if iter_idx < lr_decay_start_iter {
             max_lr
@@ -308,10 +468,7 @@ pub fn optimize_zoning(
             ..Default::default()
         });
 
-        let (voronoi_vertices_xy, voronoi_info) =
-            voronoi2::voronoi(&boundary_xy, &generator_points_xy, |i_site| {
-                point2zone[i_site] != usize::MAX
-            })?;
+        let (voronoi_vertices_xy, voronoi_info) = voronoi_or_nudge(iter_idx)?;
         let edge2vtxv_wall = edge2vtvx_wall(&voronoi_info, &point2zone);
 
         let loss_walllen = {
@@ -479,12 +636,8 @@ pub fn optimize_zoning(
         w.flush()?;
     }
 
+    let (voronoi_vertices_xy_fin, voronoi_info_fin) = voronoi_or_nudge(num_iterations)?;
     let xy_all = generator_points_xy.flatten_all()?.to_vec1::<f32>()?;
-
-    let (voronoi_vertices_xy_fin, voronoi_info_fin) =
-        voronoi2::voronoi(&boundary_xy, &generator_points_xy, |i_site| {
-            point2zone[i_site] != usize::MAX
-        })?;
 
     let edge2vtxv_wall_fin = edge2vtvx_wall(&voronoi_info_fin, &point2zone);
 

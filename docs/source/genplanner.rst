@@ -1,3 +1,7 @@
+.. meta::
+   :title: GenPlanner class: generate zones, blocks and roads for a territory
+   :description: How to use the GenPlanner class: territory, roads, exclusions, existing zones and anchor points as inputs; zones or blocks and roads as GeoDataFrames.
+
 GenPlanner
 ==========
 
@@ -20,19 +24,13 @@ See also:
 Conceptual pipeline
 -------------------
 
-High-level workflow:
+1. Prepare the territory: exclusions, existing roads and existing zones.
+2. Balance the target ratios and build the relation matrix.
+3. Lay out the main streets, starting from the roads around the site.
+4. Assign zones to small cells between the streets.
+5. Join the cells into zones and, with ``features2terr_zones2blocks``, divide the zones into blocks.
 
-1. Prepare territory geometry.
-2. Apply exclusions (optional).
-3. Split by roads (optional).
-4. Integrate existing territorial zones (optional).
-5. Balance target ratios.
-6. Build relation matrix.
-7. Run territorial optimization.
-8. (Optional) Split zones into blocks.
-
-The heavy geometric split is performed by the internal
-``split_polygon`` engine.
+See :doc:`method` for details and limitations.
 
 ------------------------------------------------
 
@@ -104,10 +102,10 @@ Both zoning methods accept an optional argument:
 
 ``terr_zones_fix_points: GeoDataFrame``
 
-It allows you to constrain spatial allocation by specifying
-anchor points for particular territorial zones.
-
-Each row represents a fixed spatial hint for a zone.
+The place of every point belongs to its zone in the result. One zone can have any number of points, and points of
+different zones can lie close to each other. New streets avoid the points. A zone with a point is kept even when its
+share is smaller than one block; the zone then grows to its smallest block. Points of a zone whose share is already
+filled by ``existing_terr_zones`` are ignored with a warning.
 
 Requirements:
 
@@ -151,12 +149,67 @@ Existing zones integration
 
 If ``existing_terr_zones`` is provided:
 
-- Territory fragments sufficiently covered by existing zones are merged.
-- Static fix points are derived automatically.
-- Target ratios are rebalanced.
-- Final output always includes existing zones.
+- Parts of the territory that are sufficiently covered by one existing zone are merged into it.
+- Target ratios are reduced by the area of the existing zones.
+- New zones near an existing one follow the relation matrix, the sanitary gaps and the access distances.
+- The largest existing area of each zone goes on next to it if the zone still has a share to fill.
+- The result includes the existing zones.
 
-See internal validation logic for details.
+------------------------------------------------
+
+Surroundings of the site
+------------------------
+
+Roads and zones around the site shape the plan but are not returned:
+
+.. code-block:: python
+
+   gp = GenPlanner(
+       features_gdf=territory,
+       surrounding_roads=roads_around,  # for example, OSM edges with the column "highway"
+       surrounding_zones=zones_around,  # polygons with TerritoryZone objects in "territory_zone"
+   )
+
+Arterial and district roads that reach the border go on inside the site and set the top level of the division. The rank
+of a road comes from the first of these columns that has a known value:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Column
+     - Arterial
+     - District
+   * - ``highway`` (OSM)
+     - ``motorway``, ``trunk``, ``primary``, ``secondary``
+     - ``tertiary``
+   * - ``road_lvl``
+     - ``high speed highway``, ``regulated highway, arterial``
+     - ``regulated highway``, ``regulated highway, district``
+   * - ``roads_width``
+     - from ``config.roads_width_def["high speed highway"]``
+     - from ``config.roads_width_def["regulated highway"]``
+
+Other roads are local and are not continued. Parts of ``roads_gdf`` outside the territory are used in the same way.
+
+------------------------------------------------
+
+Planning norms
+--------------
+
+:class:`~genplanner.PlanningNorms` holds the areas and distances of planning norms. Pass your own values for regional or
+local norms:
+
+.. code-block:: python
+
+   from genplanner import GenPlanner, PlanningNorms, TerritoryZoneKind
+
+   norms = PlanningNorms(
+       microdistrict_area=300_000,
+       sanitary_gaps={TerritoryZoneKind.INDUSTRIAL: 500, TerritoryZoneKind.SPECIAL: 300},
+   )
+   gp = GenPlanner(features_gdf=territory, norms=norms)
+
+.. autoclass:: genplanner.PlanningNorms
 
 ------------------------------------------------
 
@@ -221,11 +274,11 @@ Visualize:
 Parallel execution
 ------------------
 
-If ``parallel=True`` (default), the planner uses
-``ProcessPoolExecutor`` for downstream tasks.
+If ``parallel=True`` (default), several polygons are divided at a time in threads. The optimizer runs outside the
+Python interpreter lock, so threads use several CPU cores.
 
-- Worker count defaults to ``cpu_count - 1``.
-- Falls back to single-thread mode if only one CPU is available.
+- The number of threads defaults to ``cpu_count - 1``; set it with ``parallel_max_workers``.
+- The result depends on ``seed`` only, not on the number of threads.
 
 ------------------------------------------------
 
@@ -250,7 +303,8 @@ Both zoning methods return:
 
 - All geometries are returned in the original input CRS.
 - ``roads_width`` column is always present.
-- ``road_lvl`` column describes road type.
+- ``road_lvl`` is ``regulated highway, arterial``, ``regulated highway, district``, ``local road, level 1`` (between
+  zones), ``local road, level 2`` (between blocks) or ``user_roads``.
 
 ------------------------------------------------
 
