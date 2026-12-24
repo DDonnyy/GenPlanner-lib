@@ -42,7 +42,6 @@ src/genplanner/
   tasks/plan.py               generation: streets, zones of cells, parcels, junctions
   tasks/outside_roads.py      continuation of the roads around the site
   tasks/polygon_splitter.py   division of one polygon with the Voronoi optimizer
-  tasks/feat2*.py             earlier pipeline; the public methods do not use it
   utils/geom_utils.py         geometry normalization and road splitting
   zones/                      zone definitions and default sets
   zone_relations/             adjacency and forbidden-neighbor rules

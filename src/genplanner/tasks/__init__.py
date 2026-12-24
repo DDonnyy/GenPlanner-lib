@@ -1,4 +1,0 @@
-from .feat2parts import gdf_splitter
-from .feat2blocks import multi_feature2blocks_initial, feature2blocks_splitter
-from .feat2terr import feature2terr_zones_initial, multi_feature2terr_zones_initial
-from .feat2func import poly2func2terr2block_initial
