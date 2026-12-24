@@ -18,8 +18,9 @@ from genplanner import (
     basic_func_zone,
     config,
 )
-from genplanner.tasks.outside_roads import find_entries, road_ranks
+from genplanner.tasks.outside_roads import cut_by_lines, find_entries, road_ranks
 from genplanner.tasks.plan import fitting_ratios, join_junctions
+from genplanner.utils import join_shapes
 from genplanner.zones import TerritoryZoneKind
 
 CRS = 32636
@@ -119,7 +120,7 @@ def test_forbidden_zones_rarely_touch(plan):
     assert forbidden < 0.06 * sum(contact.values())
 
 
-@pytest.mark.parametrize("seed", [1, 2])
+@pytest.mark.parametrize("seed", [1, 2, 97])
 def test_every_fixed_point_holds_its_zone(seed):
     fixed = points(
         ("business", 400, 400),
@@ -270,6 +271,58 @@ def test_close_junctions_become_one_crossing():
     assert sum(part.area for part in joined) == pytest.approx(80_000)
     assert shapely.union_all(joined).area == pytest.approx(80_000)
     assert apart == parts
+
+
+def test_joined_streets_keep_off_a_fixed_point():
+    parents = [box(0, 0, 400, 100), box(0, 100, 400, 200)]
+    parts = [box(0, 0, 180, 100), box(180, 0, 400, 100), box(0, 100, 220, 200), box(220, 100, 400, 200)]
+    lines = [(LineString([(180, 0), (180, 100)]), 0), (LineString([(220, 100), (220, 200)]), 1)]
+    near, far = shapely.multipoints([[193, 70]]), shapely.multipoints([[20, 50]])
+
+    assert join_junctions(parents, parts, lines, 60, near, 5)[1] == lines
+    assert join_junctions(parents, parts, lines, 60, far, 5)[1] != lines
+
+
+def test_joining_cells_gives_one_valid_shape():
+    # a mitred buffer of these cells of a real plan was invalid
+    first = [(464.938, 48.66), (464.351, 49.561), (463.877, 151.773), (464.818, 153.199), (464.755, 238.589)]
+    first += [(487.585, 238.463), (488.539, 239.221), (500.829, 239.276), (656.65, 240), (632.545, 119.187)]
+    first += [(633.458, 118.111), (632.62, 0.277), (467.738, -0.034), (465.473, -0.038)]
+    second = [(633.458, 118.111), (632.545, 119.187), (656.65, 240), (800.16, 240.608), (801.65, 24.5)]
+    second += [(634.896, 0.281), (632.62, 0.277)]
+    cells = [Polygon([(351_083 + x, 6_630_480 + y) for x, y in cell]) for cell in (first, second)]
+
+    joined = join_shapes(cells)
+
+    assert joined.geom_type == "Polygon" and joined.is_valid
+    assert joined.area == pytest.approx(sum(cell.area for cell in cells), rel=1e-4)
+
+
+def test_lines_that_almost_coincide_leave_no_scraps():
+    lines = [LineString([(-1, 50), (101, 50)]), LineString([(-1, 50.001), (101, 50.001)])]
+
+    parts = cut_by_lines(box(0, 0, 100, 100), lines, 1000)
+
+    assert len(parts) == 2
+    assert sum(part.area for part in parts) == pytest.approx(10_000, abs=2)
+
+
+def test_fixed_points_of_a_filled_zone_are_ignored_with_a_warning():
+    messages = []
+    sink = config.logger.add(messages.append, level="WARNING", format="{message}")
+    existing = gpd.GeoDataFrame(
+        {"territory_zone": [ZONES["special"]]}, geometry=[box(WEST, SOUTH, WEST + 800, SOUTH + 800)], crs=CRS
+    )
+    try:
+        GenPlanner(site(), existing_terr_zones=existing, seed=1).features2terr_zones(
+            terr_zones_fix_points=points(("special", 1900, 1200))
+        )
+    finally:
+        config.logger.remove(sink)
+
+    assert [message.strip() for message in messages] == [
+        "Fixed points of special are ignored: existing zones already fill its share"
+    ]
 
 
 def test_one_zone_divides_the_whole_site():

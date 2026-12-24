@@ -25,12 +25,14 @@ from genplanner._rust import assign_zones  # pylint: disable=no-name-in-module
 from genplanner.norms import PlanningNorms
 from genplanner.tasks.outside_roads import ARTERIAL, DISTRICT, continue_roads, cut_by_lines, find_entries
 from genplanner.tasks.polygon_splitter import patch_holes, split_polygon
+from genplanner.utils import join_shapes
 from genplanner.zone_relations.relation_matrix import Relation, ZoneRelationMatrix
 from genplanner.zones import BasicZone, TerritoryZone, TerritoryZoneKind
 
 logger = config.logger
 
 MAX_PARTS = 8  # the optimizer divides a polygon into this many parts at most
+CLEAR_SPLIT_ATTEMPTS = 20  # divisions tried until no line covers a fixed point
 EQUAL_SPLIT_ITERATIONS = 300  # more iterations do not make equal parts more accurate
 MAX_CELLS = 6000
 
@@ -127,19 +129,23 @@ class _Splitter:
     def __init__(self, data: PlanInput, pool: ThreadPoolExecutor, seed: int):
         self.data, self.pool, self.seed, self.count = data, pool, seed, 0
         self.points = np.array([point for _, point in data.fixed_points], dtype=object)
-        self.clearance = max(data.road_widths.values()) / 2 + 2
+        self.held = shapely.multipoints(self.points) if len(self.points) else None
+
+    def near_points(self, road_width: float) -> dict:
+        """Arguments of ``join_junctions`` that keep roads of this width off the fixed points."""
+        return {"fixed_points": self.held, "clearance": road_width / 2 + 2}
 
     def _split(self, job) -> tuple[list[Polygon], list[LineString]]:
         """Parts and the lines between them; other seeds are tried while a line covers a fixed point with a road."""
-        polygon, parts, number = job
+        polygon, parts, number, road_width = job
         inside = self.points[shapely.intersects(self.points, polygon)] if len(self.points) else []
         best = None
-        for attempt in range(6 if len(inside) else 1):
+        for attempt in range(CLEAR_SPLIT_ATTEMPTS if len(inside) else 1):
             pieces, lines = self._split_once(polygon, parts, number + attempt * 1_000_003)
             if len(pieces) < 2 < parts:  # a narrow polygon can still be halved
                 pieces, lines = self._split_once(polygon, 2, number + attempt * 1_000_003)
             covered = (
-                int((shapely.distance(inside, shapely.union_all(lines)) < self.clearance).sum())
+                int((shapely.distance(inside, shapely.union_all(lines)) < road_width / 2 + 2).sum())
                 if lines and len(inside)
                 else 0
             )
@@ -167,9 +173,11 @@ class _Splitter:
         pieces = [piece for piece in shapely.get_parts(zones.geometry.values) if piece.geom_type == "Polygon"]
         return pieces, borders(pieces)
 
-    def level(self, items: list[tuple[Polygon, float]], at_least: bool = False):
+    def level(self, items: list[tuple[Polygon, float]], road_width: float, at_least: bool = False):
         """
         Divide each polygon into parts of about its target area, or of at least the target with ``at_least``.
+
+        Roads of ``road_width`` between the parts keep off the fixed points.
 
         Returns:
             The parts with the number of their source polygon, and the lines between parts with the same number.
@@ -188,7 +196,9 @@ class _Splitter:
                 jobs.append((polygon, i, target, parts, self.count))
                 self.count += 1
             todo = []
-            results = self.pool.map(self._split, [(polygon, parts, number) for polygon, _, _, parts, number in jobs])
+            results = self.pool.map(
+                self._split, [(polygon, parts, number, road_width) for polygon, _, _, parts, number in jobs]
+            )
             for (polygon, i, target, _, _), (pieces, between) in zip(jobs, results):
                 if len(pieces) < 2:
                     logger.debug(f"a part of {polygon.area / 1e4:.1f} ha stays whole: no division was found")
@@ -221,7 +231,14 @@ def borders(polygons: list[Polygon], groups=None) -> list[LineString]:
     return lines
 
 
-def join_junctions(parents: list[Polygon], parts: list[Polygon], lines: list[tuple[LineString, int]], spacing: float):
+def join_junctions(
+    parents: list[Polygon],
+    parts: list[Polygon],
+    lines: list[tuple[LineString, int]],
+    spacing: float,
+    fixed_points=None,
+    clearance: float = 0,
+):
     """
     Join streets that reach a common border from its two sides less than ``spacing`` apart into one crossing.
 
@@ -229,6 +246,7 @@ def join_junctions(parents: list[Polygon], parts: list[Polygon], lines: list[tup
         parents: Polygons that were divided independently.
         parts: Their parts; the parts of one parent share the ends of its lines.
         lines: Lines between the parts with the number of the parent.
+        fixed_points: MultiPoint that no line may come closer to than ``clearance`` by moving.
     """
     if spacing <= 0 or len(lines) < 2:
         return parts, lines
@@ -284,9 +302,14 @@ def join_junctions(parents: list[Polygon], parts: list[Polygon], lines: list[tup
         new_shapes = shapely.transform(shapes, shift)
         ratio = shapely.area(new_shapes) / shapely.area(shapes)
         bad = ~shapely.is_valid(new_shapes) | (ratio < 0.7) | (ratio > 1.4)
-        if not bad.any():
-            return list(new_shapes), [(line, i) for line, (_, i) in zip(shapely.transform(curves, shift), lines)]
-        broken = shapely.union_all(shapely.boundary(shapes[bad]))
+        new_curves = shapely.transform(curves, shift)
+        # the distance to a missing geometry is NaN, so nothing is covered without fixed points
+        covering = (shapely.distance(new_curves, fixed_points) < clearance) & (
+            shapely.distance(curves, fixed_points) >= clearance
+        )
+        if not bad.any() and not covering.any():
+            return list(new_shapes), [(line, i) for line, (_, i) in zip(new_curves, lines)]
+        broken = shapely.union_all([*shapely.boundary(shapes[bad]), *curves[covering]])
         dropped = [i for i in moved if broken.distance(Point(ends[i])) < 0.2]
         for i in dropped:
             partner = next(j for j in moved if j != i and moves.get(j) is moves.get(i)) if i in moves else None
@@ -536,9 +559,8 @@ def _dissolve(cells: np.ndarray, whole: Polygon | None) -> list[Polygon]:
         return [whole]
     if len(cells) == 1:
         return [cells[0]]
-    union = shapely.union_all(shapely.buffer(cells, 0.5, join_style="mitre")).buffer(-0.5, join_style="mitre")
     shapes = []
-    for shape in shapely.get_parts(union):
+    for shape in shapely.get_parts(join_shapes(cells)):
         holes = [ring for ring in shape.interiors if Polygon(ring).area > 100]
         shapes.append(Polygon(shape.exterior, holes))
     return shapes
@@ -549,10 +571,11 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
     started = time.perf_counter()
     seed = data.seed if data.seed is not None else int(np.random.SeedSequence().generate_state(1)[0])
     norms = data.norms
+    local_width = data.road_widths["local road"]
     width = {
         "regulated highway, arterial": data.road_widths["high speed highway"],
         "regulated highway, district": data.road_widths["regulated highway"],
-        **{level: data.road_widths["local road"] for level in _LOCAL_LEVELS},
+        **{level: local_width for level in _LOCAL_LEVELS},
     }
     arterial, collector = "regulated highway, arterial", "regulated highway, district"
     roads: list[tuple[LineString, str]] = []
@@ -576,8 +599,7 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
         # 1. streets
         main_lines = []
         if data.outside_roads:
-            shapes = shapely.buffer(np.array(polygons, dtype=object), 0.5, join_style="mitre")
-            site = shapely.union_all(shapes).buffer(-0.5, join_style="mitre")
+            site = join_shapes(polygons)
             inside = shapely.union_all([line for line, _ in data.inside_roads]) if data.inside_roads else None
             entries = find_entries(data.outside_roads, site, inside)
             for rank, level in ((ARTERIAL, arterial), (DISTRICT, collector)):
@@ -589,20 +611,30 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
         parts = [part for polygon in polygons for part in cut_by_lines(polygon, main_lines, scrap)]
         large = 1.25 * norms.district_area
         arterial_spacing, district_spacing, local_spacing = norms.junction_spacing
-        found, lines = splitter.level([(p, norms.district_area if p.area > large else 2 * p.area) for p in parts])
-        parts, lines = join_junctions(parts, [part for part, _ in found], lines, arterial_spacing)
+        found, lines = splitter.level(
+            [(p, norms.district_area if p.area > large else 2 * p.area) for p in parts], width[arterial]
+        )
+        parts, lines = join_junctions(
+            parts, [part for part, _ in found], lines, arterial_spacing, **splitter.near_points(width[arterial])
+        )
         roads += [(line, arterial) for line, _ in lines]
-        found, lines = splitter.level([(part, norms.microdistrict_area) for part in parts])
-        parts, lines = join_junctions(parts, [part for part, _ in found], lines, district_spacing)
+        found, lines = splitter.level([(part, norms.microdistrict_area) for part in parts], width[collector])
+        parts, lines = join_junctions(
+            parts, [part for part, _ in found], lines, district_spacing, **splitter.near_points(width[collector])
+        )
         roads += [(line, collector) for line, _ in lines]
         microdistrict = _group_small_parts(parts, norms.microdistrict_area)
 
         # 2. zones
         smallest = min(zone.min_block_area for zone in ratios)
         cell_area = max(min(2.1 * smallest, total / 60), 0.5 * smallest, total / MAX_CELLS)
-        found, lines = splitter.level([(part, cell_area) for part in parts])
+        found, lines = splitter.level([(part, cell_area) for part in parts], local_width)
         cells, _ = join_junctions(
-            parts, [cell for cell, _ in found], lines, min(2 * local_spacing, 0.6 * cell_area**0.5)
+            parts,
+            [cell for cell, _ in found],
+            lines,
+            min(2 * local_spacing, 0.6 * cell_area**0.5),
+            **splitter.near_points(local_width),
         )
         cells, part_of = _cut_cells_with_several_points(cells, [i for _, i in found], data.fixed_points)
         main = [line for line, level in roads if level in (arterial, collector)]
@@ -631,8 +663,10 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
                 solid.append(shape)
                 roads += [(link, _LOCAL_LEVELS[1]) for link in links]
             goals = [(shape, 1.25 * zone.min_block_area) for shape, zone in zip(solid, zone_of_patch)]
-            found, lines = splitter.level(goals, at_least=True)
-            shapes, lines = join_junctions(solid, [shape for shape, _ in found], lines, local_spacing)
+            found, lines = splitter.level(goals, local_width, at_least=True)
+            shapes, lines = join_junctions(
+                solid, [shape for shape, _ in found], lines, local_spacing, **splitter.near_points(local_width)
+            )
             roads += [(line, _LOCAL_LEVELS[1]) for line, _ in lines]
             zones = [zone_of_patch[i] for _, i in found]
         else:

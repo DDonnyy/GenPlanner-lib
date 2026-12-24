@@ -616,9 +616,9 @@ mod tests {
                 let cells: Vec<usize> = (0..144).filter(|&i| patch[i] == k).collect();
                 assert!(cells.len() as f64 >= p.min_area[zone[cells[0]]]);
             }
-            for z in 0..3 {
+            for (z, target) in p.target.iter().enumerate().take(3) {
                 let area = zone.iter().filter(|&&v| v == z).count() as f64;
-                assert!((area - p.target[z]).abs() <= 6.0, "zone {z}: {area}");
+                assert!((area - target).abs() <= 6.0, "zone {z}: {area}");
             }
             let clashes = (0..144).flat_map(|i| p.adjacent[i].iter().map(move |&j| (i, j)));
             assert_eq!(

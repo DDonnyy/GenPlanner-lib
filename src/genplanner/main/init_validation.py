@@ -249,6 +249,7 @@ def prepare_fixed_points_and_balance_ratios(
                 raise GenPlannerArgumentError("fixed_points GeoDataFrame must have a CRS.")
             fix_points = fix_points.to_crs(features2split.crs)
 
+    given_zones = set(fix_points["fixed_zone"])
     valid_zones_keys = set(zones_ratio_dict.keys())
 
     if len(static_fix_points) > 0:
@@ -299,6 +300,9 @@ def prepare_fixed_points_and_balance_ratios(
 
         zones_ratio_dict = balanced_ratio_dict
         if len(zero_ratio_zones) > 0 and len(fix_points) > 0:
-            fix_points = fix_points[~fix_points["fixed_zone"].isin(zero_ratio_zones)].copy()
+            complete = fix_points["fixed_zone"].isin(zero_ratio_zones)
+            for zone in given_zones & zero_ratio_zones:
+                logger.warning(f"Fixed points of {zone.name} are ignored: existing zones already fill its share")
+            fix_points = fix_points[~complete].copy()
 
     return fix_points, zones_ratio_dict

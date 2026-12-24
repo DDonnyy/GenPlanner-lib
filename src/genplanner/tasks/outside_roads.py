@@ -8,6 +8,8 @@ from shapely.affinity import scale
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import linemerge, nearest_points, substring
 
+from genplanner.utils import join_shapes
+
 ARTERIAL, DISTRICT = 0, 1
 
 _HIGHWAY_RANK = {
@@ -196,6 +198,7 @@ def cut_by_lines(polygon: Polygon, lines: list[LineString], smallest: float) -> 
         if common[j] == 0:
             alone.append(scrap)
             continue
-        union = parts[j].union(scrap).buffer(0.01, join_style="mitre").buffer(-0.01, join_style="mitre")
-        parts[j] = max(_parts(union), key=lambda part: part.area)
+        union = join_shapes([parts[j], scrap])
+        # two slivers can vanish in the union
+        parts[j] = max([*_parts(union), parts[j]], key=lambda part: part.area)
     return parts + alone or [polygon]

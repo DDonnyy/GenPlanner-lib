@@ -104,7 +104,8 @@ Both zoning methods accept an optional argument:
 
 The place of every point belongs to its zone in the result. One zone can have any number of points, and points of
 different zones can lie close to each other. New streets avoid the points. A zone with a point is kept even when its
-share is smaller than one block; the zone then grows to its smallest block.
+share is smaller than one block; the zone then grows to its smallest block. Points of a zone whose share is already
+filled by ``existing_terr_zones`` are ignored with a warning.
 
 Requirements:
 

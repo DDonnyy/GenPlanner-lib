@@ -407,9 +407,10 @@ def split_polygon(
 
     bounds = normalized_polygon.bounds
 
-    normalized_polygon = (
-        Polygon(normalize_coords(normalized_polygon.exterior.coords, bounds)).simplify(geom_simplify_tol).buffer(0)
-    )
+    normalized_polygon = Polygon(normalize_coords(normalized_polygon.exterior.coords, bounds))
+    simplified = normalized_polygon.simplify(geom_simplify_tol).buffer(0)
+    if isinstance(simplified, Polygon) and not simplified.is_empty:  # simplification can break a narrow neck
+        normalized_polygon = simplified
 
     normalized_border = [round(v, 8) for xy in normalized_polygon.exterior.normalize().coords[::-1] for v in xy]
 
@@ -461,7 +462,7 @@ def split_polygon(
         if normalize_rotation:
             p0 = rotate_coords(p0, pivot_point, +angle_rad2rotate)
             p1 = rotate_coords(p1, pivot_point, +angle_rad2rotate)
-        line_coords = np.stack([p0, p1], axis=1)
+        line_coords = np.stack([p0, p1], axis=1).reshape(-1, 2, 2)  # also without any road
         road_geoms = linestrings(line_coords).tolist()
         return gpd.GeoDataFrame(geometry=road_geoms + roads_lines, crs=local_crs)
 

@@ -446,3 +446,26 @@ def test_native_optimizer_reports_invalid_array_shapes_and_zone_indices(changes,
 
     with pytest.raises(RuntimeError, match=message):
         optimize_territory_zoning(**arguments)
+
+
+def test_split_without_inner_roads(monkeypatch):
+    splitter_module = importlib.import_module("genplanner.tasks.polygon_splitter")
+    optimize = splitter_module.optimize_territory_zoning
+    monkeypatch.setattr(splitter_module, "optimize_territory_zoning", lambda **data: (optimize(**data)[0], []))
+
+    zones, roads = split_polygon(
+        box(0, 0, 100, 100), {BasicZone("a"): 0.5, BasicZone("b"): 0.5}, [], [], {}, 3857, "no_roads", 0.01, seed=1
+    )
+
+    assert zones.area.sum() == pytest.approx(10_000)
+    assert len(roads) == 0
+
+
+def test_split_of_a_polygon_that_simplification_breaks():
+    outline = [(0, 0), (90, 0), (90, 60), (97, 60.9), (104, 60.8), (110, 60), (110, 0), (200, 0), (200, 100)]
+    outline += [(110, 100), (110, 60.27), (100, 61.17), (90, 60.27), (90, 100), (0, 100)]
+    parts = {BasicZone(name): 0.25 for name in "abcd"}
+
+    zones, _ = split_polygon(Polygon(outline), parts, [], [], {}, 3857, "neck", 0.01, seed=1)
+
+    assert zones.area.sum() == pytest.approx(Polygon(outline).area)

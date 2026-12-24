@@ -10,4 +10,5 @@ from .geom_utils import (
     territory_splitter,
     explode_linestring,
     extend_linestring,
+    join_shapes,
 )
