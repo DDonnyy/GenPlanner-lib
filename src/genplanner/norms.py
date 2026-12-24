@@ -23,7 +23,9 @@ class PlanningNorms:
         park_access: Distance from housing to the nearest recreation zone, m (SP 42, garden within 400 m).
         business_access: Distance from housing to the nearest business zone, m.
         junction_spacing: Shortest distances between junctions on arterial, district and local streets, m
-            (SP 42, 8.59). Closer T-junctions from the two sides of a street become one crossing.
+            (SP 42, 8.59). Streets that reach another one from its two sides closer than that meet in one crossing.
+        curve_radii: Smallest radii of turns on arterial, district and local streets, m (SP 42, table 8.5: 310 m at
+            80 km/h, 170 m at 60 km/h and 40 m at 30 km/h). Turns between short streets are tighter.
         max_grades: Largest grades of arterial, district and local streets, as a ratio of rise to length (SP 42,
             table 8.5: 60 ‰ at 80 km/h, 70 ‰ at 60 km/h and 80 ‰). Used when the terrain is known.
         slope_limits: Slope of the ground, as a ratio, that is too steep for a kind of zone. Ground steeper than half
@@ -40,6 +42,7 @@ class PlanningNorms:
     park_access: float = 400
     business_access: float = 450
     junction_spacing: tuple[float, float, float] = (400, 200, 60)
+    curve_radii: tuple[float, float, float] = (310, 170, 40)
     max_grades: tuple[float, float, float] = (0.06, 0.07, 0.08)
     slope_limits: dict[TerritoryZoneKind, float] = field(
         default_factory=lambda: {
@@ -67,6 +70,8 @@ class PlanningNorms:
             raise ValueError("district_area must not be smaller than microdistrict_area")
         if len(self.junction_spacing) != 3 or any(not math.isfinite(d) or d < 0 for d in self.junction_spacing):
             raise ValueError("junction_spacing must contain three non-negative distances")
+        if len(self.curve_radii) != 3 or any(not math.isfinite(radius) or radius < 0 for radius in self.curve_radii):
+            raise ValueError("curve_radii must contain three non-negative distances")
         gaps = {TerritoryZoneKind(kind): float(gap) for kind, gap in self.sanitary_gaps.items()}
         if any(not math.isfinite(gap) or gap < 0 for gap in gaps.values()):
             raise ValueError("sanitary_gaps must be non-negative distances")

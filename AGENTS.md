@@ -39,8 +39,9 @@ src/genplanner/
   main/genplanner.py           GenPlanner API, input and output of a run
   main/init_validation.py     input preparation, exclusions, roads, fixed zones
   norms.py                    PlanningNorms: areas and distances of planning norms
-  tasks/plan.py               generation: streets, zones of cells, parcels, junctions
+  tasks/plan.py               generation: streets, zones of cells, parcels
   tasks/outside_roads.py      continuation of the roads around the site
+  tasks/street_net.py         streets of one level made straight, continuous and smooth
   tasks/terrain.py            heights and slopes on a grid, grades of lines, gentle routes
   tasks/steep_streets.py      removal of streets that are too steep
   tasks/polygon_splitter.py   division of one polygon with the Voronoi optimizer
@@ -79,6 +80,7 @@ panic cross the PyO3 boundary.
 
 `tests/test_plan_generation.py` checks whole plans: coverage, shares, parcel sizes,
 fixed points, relations, gaps and surroundings.
+`tests/test_street_net.py` checks how the streets of one level are straightened.
 `tests/test_terrain.py` checks the inputs with heights and slopes and how plans follow them.
 `tests/test_generation_regressions.py` covers geometry preservation, duplicate
 roads, bounded generation, parallel execution, and degenerate Voronoi input.

@@ -9,6 +9,7 @@ from shapely.geometry import MultiPolygon, Point, Polygon, box
 
 from genplanner.errors import SplitPolygonValidationError
 from genplanner.tasks.polygon_splitter import _clip_zones, _validate_polygon, _zones_from_voronoi, split_polygon
+from genplanner.utils import territory_splitter
 from genplanner.zones import BasicZone
 
 
@@ -151,3 +152,19 @@ def test_polygon_rejects_invalid_zone_configuration(changes, message):
 
     with pytest.raises(SplitPolygonValidationError, match=message):
         split_polygon(**arguments)
+
+
+def test_a_zone_with_its_representative_point_on_the_border_is_not_lost():
+    # from a real plan: the representative point of this zone lies on its border
+    corners = [
+        (350067.518556433, 6630600.0),
+        (350025.20396746893, 6630487.040682185),
+        (350104.730978371, 6630699.339019928),
+        (350227.2369262309, 6630607.228278714),
+    ]
+    zone = gpd.GeoDataFrame(geometry=[Polygon(corners)], crs=32636)
+    road = gpd.GeoDataFrame(geometry=[box(351_118, 6_631_114, 351_120, 6_631_116)], crs=32636)
+
+    left = territory_splitter(zone, road, reproject_attr=True, select_by_point=True, working_crs=32636)
+
+    assert left.area.sum() == pytest.approx(zone.area.sum())
