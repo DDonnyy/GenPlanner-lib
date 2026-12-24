@@ -2,6 +2,27 @@
 
 <!-- version list -->
 
+## v2.2.0 (2026-12-24)
+
+### Features
+
+- Make streets straight, continuous and smooth at every level
+  ([`3ea5d9b`](https://github.com/DDonnyy/GenPlanner-lib/commit/3ea5d9bcb1e6eb47f6e336c81c5b3360e647ecc9))
+
+The streets of each level are put in order as one network before the next level is built between
+  them. Close junctions become one crossing, streets go straight on through junctions and meet at
+  right angles, and turns are rounded.
+
+Areas of parcels, shares of zones, fixed points and allowed grades limit the changes; where they
+  would suffer, the change is made smaller or left out.
+
+`PlanningNorms` has the new value `curve_radii`, with the radii of SP 42.13330.2026, table 8.5.
+
+A parcel is no longer lost in rare cases when the roads are cut out of the zones.
+
+Plans differ from earlier versions for the same input and `seed`.
+
+
 ## v2.1.0 (2026-12-24)
 
 ### Features
