@@ -103,6 +103,18 @@ def test_parts_do_not_fall_below_the_smallest_area():
     assert all(part.area >= 0.97 * area for part, area in zip(pieces, areas))
 
 
+def test_large_parts_keep_their_areas_when_a_street_becomes_straight():
+    # otherwise the shares of the zones move away from the requested ones
+    street = LineString([(0, 200), (100, 290), (300, 290), (400, 200)])
+    parent = box(0, 0, 400, 400)
+    areas = [part.area for part in split(parent, street)]
+
+    pieces, _, [(line, _)] = smooth([parent], [street], smallest=[1000, 1000], square=True)
+
+    assert line.length < 1.01 * Point(line.coords[0]).distance(Point(line.coords[-1]))
+    assert [part.area for part in pieces] == pytest.approx(areas, rel=0.1)
+
+
 def test_streets_do_not_get_steeper():
     # a street round a hill would cross it if it were straightened
     street = LineString([(0, 200), (100, 290), (300, 290), (400, 200)])

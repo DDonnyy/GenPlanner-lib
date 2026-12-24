@@ -345,8 +345,8 @@ class _Net:
                     following += points[1:] + points[:1]
                     cell += [len(area)] * len(points)
                 area.append(part.area)
-                # a large part can give way to a straight street, a part near its smallest area cannot
-                keep = 1.0 if smallest == 0 else 3.0 if part.area < 1.6 * smallest else 0.5
+                # parts of zones hold the shares of the plan, the others are only divided further
+                keep = 1.0 if smallest == 0 else 3.0
                 weight.append(keep if self.freedom[i] == FULL else 4 * keep)
         outline = np.array([outline, following, cell], dtype=int)
         return np.array(still).reshape(-1, 2), outline, np.array(area), np.array(weight)
