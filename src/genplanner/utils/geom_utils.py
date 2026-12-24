@@ -93,6 +93,16 @@ def explode_linestring(geometry: LineString) -> list[LineString]:
     return result
 
 
+def _inner_points(polygons: gpd.GeoSeries) -> gpd.GeoSeries:
+    """A point inside each polygon; a representative point can lie on the border, where rounding puts it outside."""
+    points = polygons.representative_point()
+    on_border = (points.distance(polygons.boundary) < 1e-3) & (polygons.area >= 1)
+    if on_border.any():
+        circles = shapely.maximum_inscribed_circle(polygons[on_border].values, tolerance=0.1)
+        points[on_border] = shapely.get_point(circles, 0)
+    return points
+
+
 def territory_splitter(
     gdf_to_split: gpd.GeoDataFrame,
     splitters: gpd.GeoDataFrame | list[gpd.GeoDataFrame],
@@ -116,14 +126,14 @@ def territory_splitter(
         # face lies entirely inside or outside the input territory. A spatial
         # lookup of one interior point avoids intersecting every face with the
         # union of all zones, which is prohibitively slow for large plans.
-        face_points = gpd.GeoDataFrame(geometry=polygons.representative_point(), crs=local_crs)
+        face_points = gpd.GeoDataFrame(geometry=_inner_points(polygons.geometry), crs=local_crs)
         inside = face_points.sjoin(gdf_to_split[["geometry"]], how="inner", predicate="within")
         polygons = polygons.loc[inside.index.unique()].copy()
     else:
         polygons = polygons.clip(gdf_to_split, keep_geom_type=True).explode()
 
     polygons_points = polygons.copy()
-    polygons_points.geometry = polygons.representative_point()
+    polygons_points.geometry = _inner_points(polygons.geometry)
     joined_ind = polygons_points.sjoin(splitters, how="inner", predicate="within").index.tolist()
     polygons["is_splitter"] = polygons.index.isin(joined_ind)
 
