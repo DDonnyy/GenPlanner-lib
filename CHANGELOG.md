@@ -2,6 +2,20 @@
 
 <!-- version list -->
 
+## v2.2.1 (2026-12-24)
+
+### Bug Fixes
+
+- End continued roads at the first existing street inside the site
+  ([`35e6680`](https://github.com/DDonnyy/GenPlanner-lib/commit/35e668042ef734d7183a128d5d0da65564c6e053))
+
+Roads from outside were continued through the whole site across the streets that are already there.
+  Now a continued road ends at the first existing street, and two opposite roads are joined across
+  one existing street at most.
+
+Plans without existing roads inside the site do not change.
+
+
 ## v2.2.0 (2026-12-24)
 
 ### Features
