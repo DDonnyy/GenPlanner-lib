@@ -1,4 +1,5 @@
 mod assign;
+mod climb;
 mod loss_topo;
 mod polygonmesh2_to_areas;
 mod polygonmesh2_to_cogs;
@@ -16,6 +17,10 @@ use candle_core::{DType, Tensor};
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufWriter, Write};
+use std::sync::Arc;
+
+/// Weight of the length that a border would need beyond its own to climb at the allowed grade.
+const CLIMB_WEIGHT: f64 = 300.0;
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)] // the keyword arguments of the Python function
@@ -29,7 +34,10 @@ use std::io::{BufWriter, Write};
     zone_forbidden,
     write_logs,
     run_name,
-    max_iterations = 2000
+    max_iterations = 2000,
+    heights = None,
+    height_columns = 0,
+    max_grade = 0.08
 ))]
 fn optimize_territory_zoning(
     py: Python<'_>,
@@ -43,10 +51,16 @@ fn optimize_territory_zoning(
     write_logs: bool,
     run_name: String,
     max_iterations: usize,
+    heights: Option<Vec<f32>>,
+    height_columns: usize,
+    max_grade: f32,
 ) -> PyResult<(Vec<f32>, Vec<Vec<f32>>)> {
     // other Python threads run while Rust computes
     let result = py.detach(|| {
         panic::catch_unwind(|| {
+            let relief = heights
+                .map(|heights| climb::Relief::new(heights, height_columns, max_grade))
+                .transpose()?;
             optimize_zoning(
                 boundary_xy,
                 generator_points_xy,
@@ -58,6 +72,7 @@ fn optimize_territory_zoning(
                 write_logs,
                 run_name,
                 max_iterations,
+                relief,
             )
         })
     });
@@ -282,7 +297,9 @@ pub fn optimize_zoning(
     write_logs: bool,
     run_name: String,
     max_iterations: usize,
+    relief: Option<climb::Relief>, // ground heights, if streets must follow them
 ) -> anyhow::Result<(Vec<f32>, Vec<Vec<f32>>)> {
+    let relief = relief.map(Arc::new);
     anyhow::ensure!(max_iterations > 0, "max_iterations must be positive");
     anyhow::ensure!(
         generator_points_xy.len() == point2zone.len() * 2,
@@ -471,6 +488,14 @@ pub fn optimize_zoning(
         let (voronoi_vertices_xy, voronoi_info) = voronoi_or_nudge(iter_idx)?;
         let edge2vtxv_wall = edge2vtvx_wall(&voronoi_info, &point2zone);
 
+        let loss_climb = match &relief {
+            Some(relief) => voronoi_vertices_xy.apply_op1(climb::Layer {
+                edge2vtx: edge2vtxv_wall.clone(),
+                relief: relief.clone(),
+            })?,
+            None => zero_loss.clone(),
+        };
+
         let loss_walllen = {
             let vtx2xyz_to_edgevector = vtx2xyz_to_edgevector::Layer {
                 edge2vtx: edge2vtxv_wall,
@@ -566,6 +591,7 @@ pub fn optimize_zoning(
         let loss_lloyd = loss_lloyd.affine(120.0, 0.0)?;
         let loss_group_fix = loss_group_fix.affine(80.0, 0.0)?;
         let loss_forbidden_walllen = loss_forbidden_walllen.affine(2000.0, 0.0)?;
+        let loss_climb = loss_climb.affine(CLIMB_WEIGHT, 0.0)?;
 
         if let Some(w) = log_writer.as_mut() {
             // losses
@@ -577,6 +603,7 @@ pub fn optimize_zoning(
             let loss_lloyd_v = loss_lloyd.to_vec0::<f32>()?;
             let loss_group_fix_v = loss_group_fix.to_vec0::<f32>()?;
             let loss_forbidden_v = loss_forbidden_walllen.to_vec0::<f32>()?;
+            let loss_climb_v = loss_climb.to_vec0::<f32>()?;
 
             let xy = generator_points_xy.flatten_all()?.to_vec1::<f32>()?;
 
@@ -596,7 +623,8 @@ pub fn optimize_zoning(
             write!(&mut s, "\"fix\":{},", loss_fix_v).unwrap();
             write!(&mut s, "\"lloyd\":{},", loss_lloyd_v).unwrap();
             write!(&mut s, "\"group_fix\":{},", loss_group_fix_v).unwrap();
-            write!(&mut s, "\"forbidden\":{}", loss_forbidden_v).unwrap();
+            write!(&mut s, "\"forbidden\":{},", loss_forbidden_v).unwrap();
+            write!(&mut s, "\"climb\":{}", loss_climb_v).unwrap();
             s.push_str("},");
 
             s.push_str("\"sites\":[");
@@ -627,7 +655,8 @@ pub fn optimize_zoning(
             + loss_fix
             + loss_lloyd
             + loss_group_fix
-            + loss_forbidden_walllen)?;
+            + loss_forbidden_walllen
+            + loss_climb)?;
 
         zoning_optimizer.backward_step(&loss)?;
     }

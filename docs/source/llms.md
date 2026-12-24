@@ -11,6 +11,7 @@ Notes for writing code:
 - Every result is a pair `(zones_or_blocks, roads)`.
 - Pass `seed` to `GenPlanner` to repeat a result.
 - `surrounding_roads` and `surrounding_zones` of `GenPlanner` describe what is around the site; `terr_zones_fix_points` accepts any number of points per zone.
+- `elevation` of `GenPlanner` takes a raster path (needs `pip install "genplanner[elevation]"`), points or contour lines, or a function of x and y; `slopes` takes polygons with `slope_deg`. Slopes and grades in results and norms are ratios: 0.08 is 8%.
 - Target shares are a `FunctionalZone`: a mapping from `TerritoryZone` objects to ratios, normalized to 1.
 
 ## Tasks and names
@@ -22,7 +23,7 @@ Notes for writing code:
 | Divide the site into zones and then into blocks | `features2terr_zones2blocks` |
 | Describe the target shares of zones | `FunctionalZone`, `basic_func_zone`, `default_func_zones` |
 | Define a kind of zone and its smallest block | `TerritoryZone`, `default_terr_zones` |
-| Set sanitary gaps, access distances and district sizes | `PlanningNorms` |
+| Set sanitary gaps, access distances, district sizes, street grades and slope limits | `PlanningNorms` |
 | Say which zones must or must not be neighbours | `ZoneRelationMatrix`, `Relation`, `FORBIDDEN_NEIGHBORHOOD` |
 
 ## Pages

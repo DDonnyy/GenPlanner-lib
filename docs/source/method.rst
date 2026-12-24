@@ -21,6 +21,7 @@ Inputs
 - Optional roads, exclusions, existing zones and fixed points (see :doc:`genplanner`), and rules for neighbours
   (see :doc:`relations`).
 - Optional surroundings: roads and zones around the site.
+- Optional terrain: heights of the ground, polygons of slopes, or both (see :doc:`genplanner`).
 - Optional :class:`~genplanner.PlanningNorms`.
 
 Method
@@ -50,10 +51,29 @@ Method
    are cut out.
 5. **Junctions.** Streets that reach a common border from two sides close to each other are joined into one crossing.
 
+6. **Steep streets.** With a terrain, stretches between two junctions that are steeper than their street allows are
+   removed. A steep stretch stays when it is the gentlest one that joins two parts of the network or reaches a parcel.
+
 All divisions into equal parts use one optimizer. Each part gets several points, and the Voronoi cells of its points
 together form the part. The optimizer moves the points to reduce the error of the areas, the length of the borders and
 the number of broken parts. The gradient passes through the construction of the Voronoi diagram, as proposed by Wu,
 Tojo and Umetani.
+
+Terrain
+-------
+
+Heights are read onto a regular grid with a step of 10 m or more and smoothed, because grading levels short bumps. The
+grade of a street is measured over 50 m of its length. The terrain takes part in every step:
+
+- a continued outside road that would be too steep looks for a gentler way round, up to 2.5 times as long;
+- the optimizer adds the climb of the borders above the allowed grade to its loss, so streets turn along the slope, and
+  the best of four divisions is kept where the ground is steep;
+- cells on ground steeper than half of the limit of a zone cost more for this zone, so industry takes flat ground and
+  steep ground goes to recreation;
+- too steep streets are removed at the end.
+
+Polygons of slopes do not tell the direction of a slope. With them alone a street takes the whole slope of the ground as
+its grade, which is the worst case, and the optimizer cannot turn the borders along the slope.
 
 Planning norms
 --------------
@@ -81,6 +101,18 @@ The defaults of :class:`~genplanner.PlanningNorms` come from Russian norms:
    * - Distance between junctions
      - 400, 200 and 60 m
      - SP 42.13330, 8.59: arterial, district and local streets
+   * - Largest grade of a street
+     - 6, 7 and 8%
+     - SP 42.13330.2026, table 8.5: arterial streets at 80 km/h, district streets at 60 km/h, local streets
+   * - Slope limit of industry and transport
+     - 5%
+     - SP 18.13330.2019, 5.50: graded ground of industry; the same value is taken for transport
+   * - Slope limit of housing and business zones
+     - 20%
+     - planning practice, not a norm
+   * - Slope limit of special and agricultural zones
+     - 10%
+     - planning practice, not a norm
 
 The smallest parcel of each territorial zone is set by local land use rules (Urban Planning Code of the Russian
 Federation, article 38), so it belongs to the zone and not to the norms.
@@ -100,7 +132,10 @@ Limitations
 - Road widths are carriageways by default. Set ``config.roads_width_def`` to the widths between red lines to reserve
   land for whole streets.
 - Most junctions of local streets are T-junctions; real cities have more crossings.
-- Population, building density, schools, terrain, water protection zones and engineering networks are not considered.
+- Grades are those of the smoothed ground. Cuttings, embankments, bridges and earthworks are not designed, and the
+  accuracy is that of the heights: a global model with cells of 30 m misses small ravines.
+- Some streets can stay steeper than the limit when nothing gentler joins the network; a warning gives their length.
+- Population, building density, schools, water protection zones and engineering networks are not considered.
 - The result is a sketch for comparing options. It does not replace checks against planning regulations.
 
 References

@@ -42,6 +42,7 @@ It combines:
 - integration of existing zones
 - road-based splitting
 - main streets that continue the roads around the site
+- heights and slopes of the ground: gentle streets, industry on flat ground
 - block sizes that depend on the zone
 - planning norms: sanitary gaps, access to parks, sizes of districts
 - a Voronoi optimizer and zone assignment in Rust
@@ -55,6 +56,7 @@ Installation
    pip install genplanner
 
 GenPlanner supports Python 3.11–3.14 on Linux, macOS and Windows; wheels need no compiler.
+Elevation rasters need the extra ``genplanner[elevation]``.
 
 
 Quick Example

@@ -353,6 +353,22 @@ def patch_holes(polygon: Polygon) -> tuple[Polygon, list[LineString]]:
     return polygon, new_roads
 
 
+def _normalized_heights(terrain, bounds, pivot, angle) -> tuple[list[float], int]:
+    """Heights of the ground on a grid over the unit square of the optimizer, in its units, and the grid's columns."""
+    west, south, east, north = bounds
+    scale = max(east - west, north - south)
+    columns = int(np.clip(scale / terrain.step, 8, 48)) + 1
+    side = (np.linspace(0, 1, columns) - 0.5) * scale
+    x, y = np.meshgrid(side + (west + east) / 2, side + (south + north) / 2)
+    xy = np.column_stack([x.ravel(), y.ravel()])
+    if angle is not None:
+        cos, sin = math.cos(angle), math.sin(angle)
+        origin = np.array([pivot.x, pivot.y])
+        xy = (xy - origin) @ np.array([[cos, sin], [-sin, cos]]) + origin
+    heights = terrain.heights_at(xy)
+    return ((heights - heights.mean()) / scale).tolist(), columns
+
+
 def split_polygon(
     polygon_to_split: Polygon,
     zone_ratios: dict[Zone, float],
@@ -369,6 +385,8 @@ def split_polygon(
     sites_multiplier=5,
     max_iterations=2000,
     deadline=None,
+    terrain=None,
+    max_grade=0.08,
 ) -> (gpd.GeoDataFrame, gpd.GeoDataFrame):
 
     _validate_split_polygon_args(
@@ -448,6 +466,11 @@ def split_polygon(
         run_seed = np.random.SeedSequence().entropy
         run_seed = int(run_seed) & 0xFFFFFFFF
 
+    relief = {}
+    if terrain is not None:
+        heights, columns = _normalized_heights(terrain, bounds, pivot_point, angle_rad2rotate)
+        relief = {"heights": heights, "height_columns": columns, "max_grade": max_grade}
+
     attempts = 5
     best_generation = (gpd.GeoDataFrame(), gpd.GeoDataFrame())
     best_multipolygon_count = float("inf")
@@ -513,6 +536,7 @@ def split_polygon(
                 write_logs=write_logs,
                 run_name=attempt_run_name,
                 max_iterations=max_iterations,
+                **relief,
             )
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError(f"GenPlanner generation time limit exceeded in {run_name}")

@@ -57,6 +57,9 @@ dependencies = [
     "scipy>=1.17.0,<2.0.0; python_version >= '3.14'",
 ]
 
+[project.optional-dependencies]
+elevation = ["rasterio>=1.4.0,<2.0.0"]
+
 [project.urls]
 Homepage = "https://github.com/DDonnyy/GenPlanner-lib"
 Documentation = "https://ddonnyy.github.io/GenPlanner-lib/"
@@ -86,7 +89,7 @@ lint = [
     "pylint>=4.0.9,<5.0.0",
 ]
 release = ["python-semantic-release>=9.15.0,<10.0.0"]
-test = ["pytest>=9.0.3,<10.0.0", "pytest-cov>=6.0.0,<7.0.0"]
+test = ["pytest>=9.0.3,<10.0.0", "pytest-cov>=6.0.0,<7.0.0", "rasterio>=1.4.0,<2.0.0"]
 notebooks = [
     "jupyter>=1.0.0,<2.0.0",
     "contextily>=1.6.2,<2.0.0",
