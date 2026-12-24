@@ -18,7 +18,7 @@ from genplanner import (
     basic_func_zone,
     config,
 )
-from genplanner.tasks.outside_roads import cut_by_lines, find_entries, road_ranks
+from genplanner.tasks.outside_roads import continue_roads, cut_by_lines, find_entries, road_ranks
 from genplanner.tasks.plan import fitting_ratios
 from genplanner.utils import join_shapes
 from genplanner.zones import TerritoryZoneKind
@@ -189,6 +189,44 @@ def test_existing_road_inside_the_site_is_not_continued_twice():
 
     assert len(find_entries([(road, 0)], area)) == 1
     assert not find_entries([(road, 0)], area, LineString([(WEST, SOUTH + 905), (WEST + 2500, SOUTH + 905)]))
+
+
+def test_continued_roads_end_at_the_first_road_inside_the_site():
+    area = box(0, 0, 2000, 1000)
+    west = LineString([(-500, 480), (0, 480)])
+    east = LineString([(2000, 520), (2500, 520)])
+    entries = find_entries([(west, 0), (east, 0)], area)
+    streets = [LineString([(x, 0), (x, 1000)]) for x in (400, 1000, 1600)]
+
+    (through,) = continue_roads(entries, area, [], built=streets[1])
+    ends = continue_roads(entries, area, [], built=shapely.union_all(streets))
+
+    assert through.length > 1990  # one road on the way is a usual crossing
+    assert sorted(round(line.coords[-1][0]) for line in ends) == [400, 1600]
+
+
+def test_arterial_road_does_not_cut_through_the_existing_streets():
+    streets = [LineString([(WEST + x, SOUTH), (WEST + x, SOUTH + 2000)]) for x in (600, 1200, 1900)]
+    streets += [LineString([(WEST, SOUTH + y), (WEST + 2500, SOUTH + y)]) for y in (500, 1500)]
+    around = gpd.GeoDataFrame(
+        {"highway": ["primary", "primary"]},
+        geometry=[
+            LineString([(WEST - 600, SOUTH + 900), (WEST, SOUTH + 900)]),
+            LineString([(WEST + 2500, SOUTH + 1000), (WEST + 3100, SOUTH + 1000)]),
+        ],
+        crs=CRS,
+    )
+
+    planner = GenPlanner(
+        site(), roads_gdf=gpd.GeoDataFrame(geometry=streets, crs=CRS), seed=1, surrounding_roads=around
+    )
+    _, roads = planner.features2terr_zones2blocks()
+    arterial = roads[roads["road_lvl"] == "regulated highway, arterial"]
+
+    assert arterial.distance(Point(WEST, SOUTH + 900)).min() < 1
+    assert arterial.distance(Point(WEST + 2500, SOUTH + 1000)).min() < 1
+    inner = arterial.intersection(box(WEST + 610, SOUTH, WEST + 1890, SOUTH + 2000))
+    assert inner.length.sum() == 0
 
 
 def test_road_rank_comes_from_class_then_level_then_width():

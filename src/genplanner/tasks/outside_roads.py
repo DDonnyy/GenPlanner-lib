@@ -120,7 +120,13 @@ def _smooth_link(a: dict, b: dict) -> LineString:
 
 
 def continue_roads(
-    entries: list[dict], site, existing: list[LineString], turn: float = 45, terrain=None, max_grade: float = 0.06
+    entries: list[dict],
+    site,
+    existing: list[LineString],
+    turn: float = 45,
+    terrain=None,
+    max_grade: float = 0.06,
+    built=None,
 ) -> list[LineString]:
     """
     Lines that continue the entries inside the site.
@@ -128,11 +134,19 @@ def continue_roads(
     Opposite entries are joined by a smooth line. An entry without a pair runs straight to the first road or to the
     opposite border. Lines that would follow another road side by side are left out. With a terrain, a line that climbs
     more than ``max_grade`` goes round the steep ground if it can.
+
+    ``existing`` are the lines continued before, ``built`` is the union of the roads that are already inside the site.
+    Entries are not joined across several built roads, because these roads already connect them.
     """
     lines: list[LineString] = []
+    beside_built = built.buffer(60) if built is not None else Polygon()
 
     def doubles(line):
-        return any(line.intersection(other.buffer(60)).length > 250 for other in existing + lines)
+        others = [other.buffer(60) for other in existing + lines] + [beside_built]
+        return any(line.intersection(other).length > 250 for other in others)
+
+    def crossings(line):
+        return len(_parts(substring(line, 5, line.length - 5).intersection(built))) if built is not None else 0
 
     def around_slopes(line):
         steep = terrain.steep_length([line], max_grade) if terrain is not None else 0
@@ -142,7 +156,7 @@ def continue_roads(
         if way is None or way.length > 2.5 * line.length or terrain.steep_length([way], max_grade) > 0.7 * steep:
             return line
         inside = substring(way, 5, way.length - 5)
-        if way.difference(site).length > 0.02 * way.length or doubles(way):
+        if way.difference(site).length > 0.02 * way.length or doubles(way) or crossings(way) > crossings(line):
             return line
         crossed = [other for other in existing + lines if inside.intersects(other) and not line.crosses(other)]
         return line if crossed else way
@@ -162,7 +176,7 @@ def continue_roads(
         if i in joined or j in joined:
             continue
         line = around_slopes(_smooth_link(entries[i], entries[j]))
-        if line.difference(site).length > 0.02 * line.length or doubles(line):
+        if line.difference(site).length > 0.02 * line.length or doubles(line) or crossings(line) > 1:
             continue
         if any(len(_parts(line.intersection(other))) > 1 for other in existing + lines):
             continue
@@ -182,7 +196,7 @@ def continue_roads(
         ray = min(rays, key=lambda part: part.distance(Point(start)))
         stops = [
             ray.project(point)
-            for other in existing + lines
+            for other in existing + lines + ([built] if built is not None else [])
             for point in _parts(ray.intersection(other))
             if point.geom_type == "Point"
         ]

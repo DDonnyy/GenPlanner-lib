@@ -572,6 +572,7 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
                     main_lines,
                     terrain=terrain,
                     max_grade=grade[level],
+                    built=inside,
                 )
                 main_lines += lines
                 clipped = shapely.get_parts(shapely.intersection(np.array(lines, dtype=object), site)) if lines else []
