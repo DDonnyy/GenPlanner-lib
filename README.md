@@ -10,19 +10,15 @@
 | src/genplanner/errors/\_\_init\_\_.py                   |        1 |        0 |        0 |        0 |    100% |           |
 | src/genplanner/errors/errors.py                         |       19 |        0 |        2 |        0 |    100% |           |
 | src/genplanner/main/\_\_init\_\_.py                     |        1 |        0 |        0 |        0 |    100% |           |
-| src/genplanner/main/genplanner.py                       |      220 |       31 |       80 |       10 |     84% |194-\>196, 196-\>198, 269-270, 273-275, 298, 461, 588-611, 634, 650-651, 658, 661-\>664, 666 |
+| src/genplanner/main/genplanner.py                       |      140 |        7 |       54 |        6 |     93% |190-\>192, 192-\>194, 265-266, 269-271, 294, 457 |
 | src/genplanner/main/init\_validation.py                 |      179 |       11 |       74 |       11 |     91% |32, 64, 117, 155, 160, 204, 225-229, 244, 247-\>252, 302-\>308 |
 | src/genplanner/norms.py                                 |       26 |        0 |       10 |        0 |    100% |           |
-| src/genplanner/tasks/\_\_init\_\_.py                    |        4 |        0 |        0 |        0 |    100% |           |
-| src/genplanner/tasks/feat2blocks.py                     |       75 |       49 |       30 |        6 |     30% |13-71, 80, 82, 84, 89-90, 93-95, 130-137 |
-| src/genplanner/tasks/feat2func.py                       |        2 |        1 |        0 |        0 |     50% |         2 |
-| src/genplanner/tasks/feat2parts.py                      |        2 |        1 |        0 |        0 |     50% |         2 |
-| src/genplanner/tasks/feat2terr.py                       |      202 |      185 |       76 |        0 |      6% |23-34, 39-264, 268-348 |
+| src/genplanner/tasks/\_\_init\_\_.py                    |        0 |        0 |        0 |        0 |    100% |           |
 | src/genplanner/tasks/outside\_roads.py                  |      138 |       12 |       62 |       13 |     86% |43, 81, 93, 105-106, 140, 142-\>136, 147, 150, 152, 165, 175-\>158, 191-\>204, 199-200 |
 | src/genplanner/tasks/plan.py                            |      442 |       20 |      148 |       16 |     93% |143-\>156, 146, 204-206, 228-\>226, 264, 281, 319, 337-\>328, 365-374, 412-\>410, 420-\>404, 488, 513-\>511, 532, 535-\>534, 586 |
-| src/genplanner/tasks/polygon\_splitter.py               |      306 |       39 |      124 |       37 |     81% |69, 87, 97, 103, 109, 114, 124-\>exit, 126, 133, 156, 167, 174, 190, 195, 199, 224-225, 231-232, 239, 262, 264, 277, 311-312, 317, 323, 325, 385, 403-\>408, 420-\>422, 445, 448-449, 462-\>465, 471, 518, 523-\>526, 542, 548, 553, 573, 577-578 |
+| src/genplanner/tasks/polygon\_splitter.py               |      306 |       38 |      124 |       36 |     82% |69, 87, 97, 103, 109, 114, 124-\>exit, 126, 133, 156, 167, 174, 190, 195, 199, 224-225, 231-232, 239, 262, 264, 277, 311-312, 317, 323, 325, 385, 403-\>408, 420-\>422, 445, 448-449, 462-\>465, 518, 523-\>526, 542, 548, 553, 573, 577-578 |
 | src/genplanner/utils/\_\_init\_\_.py                    |        1 |        0 |        0 |        0 |    100% |           |
-| src/genplanner/utils/geom\_utils.py                     |      153 |       20 |       28 |        8 |     83% |16-18, 24, 36, 62, 97-105, 118, 123, 126, 149, 184-\>187, 195 |
+| src/genplanner/utils/geom\_utils.py                     |      124 |        6 |       22 |        6 |     92% |34, 78, 83, 86, 109, 144-\>147, 155 |
 | src/genplanner/zone\_relations/\_\_init\_\_.py          |        2 |        0 |        0 |        0 |    100% |           |
 | src/genplanner/zone\_relations/forbidden\_terr\_kind.py |        2 |        0 |        0 |        0 |    100% |           |
 | src/genplanner/zone\_relations/relation\_matrix.py      |      202 |        2 |       92 |        4 |     98% |121-\>125, 175, 358, 376-\>378 |
@@ -34,7 +30,7 @@
 | src/genplanner/zones/functional\_zones.py               |       50 |        1 |       14 |        1 |     97% |        23 |
 | src/genplanner/zones/genplan\_zone.py                   |       14 |        0 |        0 |        0 |    100% |           |
 | src/genplanner/zones/territory\_zones.py                |       40 |        0 |        6 |        0 |    100% |           |
-| **TOTAL**                                               | **2170** |  **376** |  **758** |  **108** | **79%** |           |
+| **TOTAL**                                               | **1776** |  **101** |  **620** |   **95** | **91%** |           |
 
 
 ## Setup coverage badge
