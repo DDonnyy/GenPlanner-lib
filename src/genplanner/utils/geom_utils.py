@@ -5,37 +5,9 @@ import numpy as np
 import pandas as pd
 import shapely
 from numpy import ndarray
-from scipy.stats.qmc import PoissonDisk
 from shapely import LineString, MultiLineString, MultiPolygon, Point, Polygon
 from shapely.coords import CoordinateSequence
 from shapely.ops import polygonize, unary_union
-from shapely.strtree import STRtree
-
-
-def rotate_poly(poly: Polygon | MultiPolygon, pivot_point, angle_rad) -> Polygon | MultiPolygon:
-    if isinstance(poly, Polygon):
-        return Polygon(rotate_coords(poly.exterior.coords, pivot_point, angle_rad))
-    return MultiPolygon([Polygon(rotate_coords(geom.exterior.coords, pivot_point, angle_rad)) for geom in poly.geoms])
-
-
-def elastic_wrap(gdf: gpd.GeoDataFrame) -> Polygon:
-    multip = gpd.GeoDataFrame(geometry=[gdf.union_all()], crs=gdf.crs).explode(ignore_index=True)
-    if len(multip) < 2:
-        max_dist = 1
-    else:
-        # The union has distinct components. Query each component's nearest
-        # *other* component without building a quadratic distance matrix.
-        geometries = multip.geometry.to_numpy()
-        _, distances = STRtree(geometries).query_nearest(
-            geometries, exclusive=True, all_matches=False, return_distance=True
-        )
-        largest_gap = distances.max() if len(distances) else float("nan")
-        max_dist = (np.ceil(largest_gap) + 0.1) * 1.1 if np.isfinite(largest_gap) else 1
-    poly = multip.buffer(max_dist + 1, quad_segs=2).union_all().buffer(-max_dist, quad_segs=2)
-    if isinstance(poly, MultiPolygon):
-        return elastic_wrap(gpd.GeoDataFrame(geometry=[poly], crs=gdf.crs))
-    poly = Polygon(poly.exterior)
-    return poly
 
 
 def rotate_coords(coords: CoordinateSequence | ndarray, pivot: Point, angle_rad: float) -> list[tuple[float, float]]:
@@ -91,18 +63,6 @@ def denormalize_coords(normalized_coords: CoordinateSequence | ndarray, bounds: 
     denormalized_coords = [((x - 0.5) * scale + cx, (y - 0.5) * scale + cy) for x, y in normalized_coords]
 
     return denormalized_coords
-
-
-def generate_points(area_to_fill: Polygon, radius):
-    bbox = area_to_fill.envelope
-    min_x, min_y, max_x, max_y = bbox.bounds
-    width = max_x - min_x
-    height = max_y - min_y
-    norm_radius = radius / max(width, height)
-    engine = PoissonDisk(d=2, radius=norm_radius)
-    points = engine.random(int((1 // (math.pi * radius**2)) * bbox.area * 10))
-    points_in_polygon = np.array([point for point in points])
-    return points_in_polygon
 
 
 def geom2multilinestring(geom):

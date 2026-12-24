@@ -1,8 +1,5 @@
-import concurrent.futures
 import math
-import multiprocessing
 import os
-import queue
 import time
 from datetime import datetime
 from pathlib import Path
@@ -10,7 +7,6 @@ from typing import Literal
 
 import geopandas as gpd
 import pandas as pd
-from shapely.geometry import MultiPolygon, Polygon
 
 from genplanner import config
 from genplanner.errors import GenPlannerArgumentError, GenPlannerInitError
@@ -525,146 +521,3 @@ class GenPlanner:
         )
         zones["func_zone"] = new_funczone
         return self._finish(zones, roads)
-
-    # def split_features(
-    #     self, zones_ratio_dict: dict = None, zones_n: int = None, roads_width=None, fixed_zones: gpd.GeoDataFrame = None
-    # ):
-    #     """
-    #     Splits every feature in working gdf according to provided zones_ratio_dict or zones_n
-    #     """
-    #     if zones_ratio_dict is None and zones_n is None:
-    #         raise RuntimeError("Either zones_ratio_dict or zones_n must be set")
-    #     if zones_ratio_dict is not None and len(zones_ratio_dict) in [0, 1]:
-    #         raise ValueError("zones_ratio_dict ")
-    #     if fixed_zones is None:
-    #         fixed_zones = gpd.GeoDataFrame()
-    #     if len(fixed_zones) > 0:
-    #         if zones_ratio_dict is None:
-    #             raise ValueError("zones_ratio_dict should not be None for generating fixed zones")
-    #         fixed_zones = self._prepare_fixed_zones_and_balance_ratios(zones_ratio_dict, fixed_zones)
-    #     if zones_n is not None:
-    #         zones_ratio_dict = {x: 1 / zones_n for x in range(zones_n)}
-    #     if len(zones_ratio_dict) > 8:
-    #         raise RuntimeError("Use poly2block, to split more than 8 parts")
-    #     args = (self.territory_to_work_with, zones_ratio_dict, roads_width, fixed_zones)
-    #     return self._run(gdf_splitter, *args)
-
-    # def features2blocks(self, terr_zone: TerritoryZone) -> (gpd.GeoDataFrame, gpd.GeoDataFrame):
-    #     if not isinstance(terr_zone, TerritoryZone):
-    #         raise TypeError("terr_zone arg must be of type TerritoryZone")
-    #     if not "territory_zone" in self.territory_to_work_with.columns:
-    #         logger.warning(
-    #             f"territory_zone column not found in working gdf. All geometry's territory zone set to {terr_zone}"
-    #         )
-    #         self.territory_to_work_with["territory_zone"] = terr_zone
-    #     return self._run(multi_feature2blocks_initial, self.territory_to_work_with)
-
-
-def _merge_gdfs(gdfs: list[gpd.GeoDataFrame], local_crs):
-    if not gdfs:
-        return gpd.GeoDataFrame(geometry=[], crs=local_crs)
-    return gpd.GeoDataFrame(pd.concat(gdfs, ignore_index=True), crs=local_crs, geometry="geometry")
-
-
-def split_queue(
-    task_queue: queue.Queue,
-    local_crs,
-    parallel: bool,
-    max_workers: int | None,
-    deadline: float | None = None,
-) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
-
-    splitted: list[gpd.GeoDataFrame] = []
-    roads_all: list[gpd.GeoDataFrame] = []
-    completed_tasks = 0
-
-    def check_deadline():
-        if deadline is not None and time.monotonic() >= deadline:
-            raise TimeoutError(f"GenPlanner generation time limit exceeded after {completed_tasks} tasks")
-
-    if not parallel:
-        while True:
-            check_deadline()
-            try:
-                func, task, kwargs = task_queue.get_nowait()
-            except queue.Empty:
-                break
-
-            try:
-                result: dict = func(task, **kwargs)
-            except TimeoutError as exc:
-                raise TimeoutError(f"GenPlanner generation time limit exceeded after {completed_tasks} tasks") from exc
-            completed_tasks += 1
-            check_deadline()
-
-            for nt in result.get("new_tasks", []) or []:
-                task_queue.put(nt)
-
-            gen = result.get("generation")
-            if isinstance(gen, gpd.GeoDataFrame) and len(gen) > 0:
-                splitted.append(gen)
-
-            roads = result.get("generated_roads")
-            if isinstance(roads, gpd.GeoDataFrame) and len(roads) > 0:
-                roads_all.append(roads)
-
-        return _merge_gdfs(splitted, local_crs), _merge_gdfs(roads_all, local_crs)
-
-    workers = int(max_workers or multiprocessing.cpu_count())
-
-    future_to_path: dict[concurrent.futures.Future, tuple[int, ...]] = {}
-    ordered_zones: list[tuple[tuple[int, ...], gpd.GeoDataFrame]] = []
-    ordered_roads: list[tuple[tuple[int, ...], gpd.GeoDataFrame]] = []
-    root_task_index = 0
-
-    with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as executor:
-        while True:
-            check_deadline()
-            while len(future_to_path) < workers:
-                check_deadline()
-                try:
-                    queued = task_queue.get_nowait()
-                except queue.Empty:
-                    break
-                if len(queued) == 3:
-                    task_path = (root_task_index,)
-                    root_task_index += 1
-                    func, task, kwargs = queued
-                else:
-                    task_path, func, task, kwargs = queued
-                future = executor.submit(func, task, **kwargs)
-                future_to_path[future] = task_path
-
-            if not future_to_path:
-                break
-
-            done, _ = concurrent.futures.wait(
-                future_to_path.keys(),
-                return_when=concurrent.futures.FIRST_COMPLETED,
-            )
-
-            for fut in done:
-                task_path = future_to_path.pop(fut)
-                try:
-                    result: dict = fut.result()
-                except TimeoutError as exc:
-                    raise TimeoutError(
-                        f"GenPlanner generation time limit exceeded after {completed_tasks} tasks"
-                    ) from exc
-                completed_tasks += 1
-                check_deadline()
-
-                for child_index, nt in enumerate(result.get("new_tasks", []) or []):
-                    task_queue.put((task_path + (child_index,), *nt))
-
-                gen = result.get("generation")
-                if isinstance(gen, gpd.GeoDataFrame) and len(gen) > 0:
-                    ordered_zones.append((task_path, gen))
-
-                roads = result.get("generated_roads")
-                if isinstance(roads, gpd.GeoDataFrame) and len(roads) > 0:
-                    ordered_roads.append((task_path, roads))
-
-    zones = [gdf for _, gdf in sorted(ordered_zones, key=lambda item: item[0])]
-    roads = [gdf for _, gdf in sorted(ordered_roads, key=lambda item: item[0])]
-    return _merge_gdfs(zones, local_crs), _merge_gdfs(roads, local_crs)

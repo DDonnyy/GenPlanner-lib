@@ -1,8 +1,6 @@
 """Regression checks for geometry loss, duplicate inputs and bounded work."""
 
 import importlib
-import queue
-import time
 
 import geopandas as gpd
 import numpy as np
@@ -12,37 +10,10 @@ from shapely.geometry import LineString, Point, Polygon, box
 from genplanner import FunctionalZone, GenPlanner, TerritoryZone
 from genplanner._rust import optimize_territory_zoning
 from genplanner.errors import FixPointsOutsideTerritoryError, GenPlannerArgumentError, SplitPolygonValidationError
-from genplanner.main.genplanner import split_queue
 from genplanner.main.init_validation import cut_by_roads, prepare_fixed_points_and_balance_ratios
-from genplanner.tasks import feat2blocks
 from genplanner.tasks.polygon_splitter import split_polygon
-from genplanner.utils import elastic_wrap, territory_splitter
+from genplanner.utils import territory_splitter
 from genplanner.zones import BasicZone, TerritoryZoneKind
-
-
-def _delayed_parallel_task(task, **kwargs):
-    time.sleep(0.05 if task == 0 else 0.005)
-    generated = gpd.GeoDataFrame({"task": [task]}, geometry=[box(task * 10, 0, task * 10 + 5, 5)], crs=3857)
-    return {"generation": generated}
-
-
-def test_block_geometries_keep_position_when_clip_indices_have_gaps(monkeypatch):
-    zone = TerritoryZone(kind=TerritoryZoneKind.RESIDENTIAL, name="residential", min_block_area=1)
-    split_blocks = gpd.GeoDataFrame(geometry=gpd.GeoSeries([box(0, 0, 1, 1), box(1, 0, 2, 1)], index=[1, 2]), crs=3857)
-    split_blocks["zone"] = ["a", "b"]
-    monkeypatch.setattr(feat2blocks, "split_polygon", lambda **kwargs: (split_blocks, gpd.GeoDataFrame()))
-
-    result = feat2blocks.feature2blocks_splitter(
-        (box(0, 0, 10, 10), [2], 1, 1, [10]),
-        local_crs=3857,
-        territory_zone=zone,
-        simplify=0.01,
-        rust_write_logs=False,
-        run_name="index_regression",
-    )
-
-    assert result["generation"].geometry.notna().all()
-    assert result["generation"].geometry.to_list() == split_blocks.geometry.to_list()
 
 
 def test_duplicate_roads_keep_one_geometry_and_the_largest_width():
@@ -90,22 +61,11 @@ def test_known_working_crs_matches_estimated_crs_for_local_territory():
     assert estimated.geometry.normalize().to_wkb().tolist() == provided.geometry.normalize().to_wkb().tolist()
 
 
-def test_expired_generation_budget_fails_with_task_count():
-    task_queue = queue.Queue()
-    with pytest.raises(TimeoutError, match="after 0 tasks"):
-        split_queue(task_queue, local_crs=3857, parallel=False, max_workers=1, deadline=time.monotonic() - 1)
+def test_expired_generation_budget_stops_the_generation():
+    territory = gpd.GeoDataFrame(geometry=[box(0, 0, 1000, 1000)], crs=3857)
 
-
-def test_parallel_queue_keeps_input_order_when_tasks_finish_out_of_order():
-    task_queue = queue.Queue()
-    for task in range(3):
-        task_queue.put((_delayed_parallel_task, task, {}))
-
-    generated, roads = split_queue(task_queue, local_crs=3857, parallel=True, max_workers=2)
-
-    assert generated["task"].tolist() == [0, 1, 2]
-    assert roads.empty
-    assert roads.crs == generated.crs
+    with pytest.raises(TimeoutError, match="time limit exceeded"):
+        GenPlanner(territory, seed=1, max_run_seconds=1e-6).features2terr_zones()
 
 
 def test_generation_limits_require_positive_values():
@@ -190,16 +150,6 @@ def test_seeded_multi_feature_generation_repeats_split_geometry():
     assert first_zones["territory_zone"].tolist() == second_zones["territory_zone"].tolist()
     assert first_zones.geometry.normalize().to_wkb().tolist() == second_zones.geometry.normalize().to_wkb().tolist()
     assert first_roads.geometry.normalize().to_wkb().tolist() == second_roads.geometry.normalize().to_wkb().tolist()
-
-
-def test_elastic_wrap_keeps_the_same_envelope_for_separated_features():
-    features = gpd.GeoDataFrame(geometry=[box(0, 0, 10, 10), box(20, 0, 30, 10), box(60, 0, 70, 10)], crs=3857)
-    components = gpd.GeoDataFrame(geometry=[features.union_all()], crs=features.crs).explode(ignore_index=True)
-    nearest_distances = components.apply(lambda row: components.drop(row.name).distance(row.geometry).min(), axis=1)
-    old_radius = (np.ceil(nearest_distances.max()) + 0.1) * 1.1
-    expected = components.buffer(old_radius + 1, quad_segs=2).union_all().buffer(-old_radius, quad_segs=2)
-
-    assert elastic_wrap(features).equals_exact(expected, 0)
 
 
 def test_existing_zone_balancing_removes_satisfied_zone_and_its_fixed_point():

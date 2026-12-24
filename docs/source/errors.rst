@@ -98,5 +98,5 @@ Optimization errors
    :members:
    :show-inheritance:
 
-Raised when a multi-feature zoning problem cannot be solved
-after repeated attempts.
+Not raised since version 2.0: the generation no longer solves this problem
+as a linear programme. The class stays for code that imports it.

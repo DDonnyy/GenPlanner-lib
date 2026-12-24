@@ -6,16 +6,14 @@ Run with ``python scripts/profile_generation.py`` from an installed development 
 import cProfile
 import io
 import pstats
-import queue
 import time
 
 import geopandas as gpd
 import numpy as np
 from shapely.geometry import LineString, box
 
-from genplanner.main.genplanner import split_queue
 from genplanner.tasks.polygon_splitter import split_polygon
-from genplanner.utils import elastic_wrap, territory_splitter
+from genplanner.utils import territory_splitter
 from genplanner.zones import BasicZone
 
 
@@ -33,19 +31,7 @@ def profile(label, function):
     return result
 
 
-def empty_task(task, **kwargs):
-    return {}
-
-
 def main():
-    pending = queue.Queue()
-    for _ in range(300):
-        pending.put((empty_task, (), {}))
-    profile("serial queue: 300 empty tasks", lambda: split_queue(pending, 3857, parallel=False, max_workers=1))
-
-    separated = gpd.GeoDataFrame(geometry=[box(i * 110, 0, i * 110 + 100, 100) for i in range(1000)], crs=3857)
-    profile("elastic_wrap: 1000 components", lambda: elastic_wrap(separated))
-
     road_count = 5000
     road_lines = gpd.GeoDataFrame(
         {"roads_width": np.arange(road_count) % 10 + 1},
