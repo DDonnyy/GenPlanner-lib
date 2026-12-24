@@ -2,6 +2,50 @@
 
 <!-- version list -->
 
+## v2.0.0 (2026-12-24)
+
+### Features
+
+- Plan sites from surrounding roads, planning norms and parcel sizes
+  ([`4cc758f`](https://github.com/DDonnyy/GenPlanner-lib/commit/4cc758fb1db3ec28a4c2ed03b8e6810f865e5d91))
+
+Main streets now continue the arterial and district roads around the site and divide it into
+  districts and microdistricts. Zones are assigned to small cells between the streets, so they mix
+  within the site instead of forming one large area each.
+
+Parcels follow the `min_block_area` of their own zone. Any number of fixed points per zone is
+  supported, and relation matrices apply as before.
+
+`GenPlanner` accepts `surrounding_roads`, `surrounding_zones` and `norms`. The new class
+  `PlanningNorms` holds the sizes of districts, sanitary gaps, access distances and distances
+  between junctions; its defaults come from Russian norms.
+
+Python 3.13 and 3.14 and pandas 3 are supported. One wheel per platform covers every Python version,
+  with new wheels for Linux ARM and Intel Mac.
+
+Importing GenPlanner no longer removes the Loguru sinks of the application.
+
+Results no longer depend on the number of threads.
+
+The documentation describes the method and its limitations.
+
+BREAKING CHANGE: `features2terr_zones` and `features2terr_zones2blocks` return different plans from
+  version 1 for the same input and `seed`. The methods and their arguments stay the same.
+
+BREAKING CHANGE: Generated main roads have the `road_lvl` values `regulated highway, arterial` and
+  `regulated highway, district` instead of `regulated highway`. Local roads have only levels 1
+  (between zones) and 2 (between blocks).
+
+### Breaking Changes
+
+- `features2terr_zones` and `features2terr_zones2blocks` return different plans from version 1 for
+  the same input and `seed`. The methods and their arguments stay the same.
+
+- Generated main roads have the `road_lvl` values `regulated highway, arterial` and `regulated
+  highway, district` instead of `regulated highway`. Local roads have only levels 1 (between zones)
+  and 2 (between blocks).
+
+
 ## v1.0.6 (2026-10-08)
 
 ### Performance Improvements

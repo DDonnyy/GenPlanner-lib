@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "genplanner"
 # kept in sync with rust/Cargo.toml, src/genplanner/_version.py and CITATION.cff by python-semantic-release
-version = "1.0.6"
+version = "2.0.0"
 description = "Generates territorial zones, blocks and roads for a site from target area shares, on GeoPandas and Rust"
 readme = "README.rst"
 requires-python = ">=3.11,<3.15"
