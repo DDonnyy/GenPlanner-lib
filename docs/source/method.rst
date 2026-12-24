@@ -48,16 +48,33 @@ Method
    eight independent runs is kept.
 4. **Parcels.** Neighbouring cells of one zone within a microdistrict form a patch, and each patch is divided into
    parcels of at least 1.25 times the smallest parcel of the zone, so that parcels keep their size after the streets
-   are cut out.
-5. **Junctions.** Streets that reach a common border from two sides close to each other are joined into one crossing.
-
-6. **Steep streets.** With a terrain, stretches between two junctions that are steeper than their street allows are
+   are cut out. Where the parcels of a zone are about as large as cells, the cells become its parcels, so streets go on
+   across the borders of zones.
+5. **Steep streets.** With a terrain, stretches between two junctions that are steeper than their street allows are
    removed. A steep stretch stays when it is the gentlest one that joins two parts of the network or reaches a parcel.
+
+The streets of every level are finished before the next level is built between them, see below.
 
 All divisions into equal parts use one optimizer. Each part gets several points, and the Voronoi cells of its points
 together form the part. The optimizer moves the points to reduce the error of the areas, the length of the borders and
 the number of broken parts. The gradient passes through the construction of the Voronoi diagram, as proposed by Wu,
 Tojo and Umetani.
+
+Streets
+-------
+
+The borders between the parts of a division are a broken line with many small turns, and the parts on the two sides of a
+street are divided without regard to each other. So the streets of each level are put in order as one network:
+
+- junctions closer than the junction spacing become one crossing, also when the streets come from two sides of an
+  upper street;
+- least squares move the junctions a little, so that streets go straight on through a junction, meet others at right
+  angles and leave the areas of the parts as they were;
+- a border like a flight of steps becomes a straight line, and a corner becomes a right angle;
+- turns are rounded with the radius of their level, or a smaller one where the streets between them are short.
+
+A fixed point stays in its part and streets keep off it. Where streets would cut a parcel below its smallest area, pass
+over a fixed point or get steeper than the allowed grade, the change is made smaller or left out.
 
 Terrain
 -------
@@ -101,6 +118,9 @@ The defaults of :class:`~genplanner.PlanningNorms` come from Russian norms:
    * - Distance between junctions
      - 400, 200 and 60 m
      - SP 42.13330, 8.59: arterial, district and local streets
+   * - Radius of a turn
+     - 310, 170 and 40 m
+     - SP 42.13330.2026, table 8.5: arterial streets at 80 km/h, district streets at 60 km/h, local streets at 30 km/h
    * - Largest grade of a street
      - 6, 7 and 8%
      - SP 42.13330.2026, table 8.5: arterial streets at 80 km/h, district streets at 60 km/h, local streets
@@ -132,6 +152,8 @@ Limitations
 - Road widths are carriageways by default. Set ``config.roads_width_def`` to the widths between red lines to reserve
   land for whole streets.
 - Most junctions of local streets are T-junctions; real cities have more crossings.
+- Turns between short streets are tighter than ``curve_radii``, and streets through a polygon with a hole keep their
+  first shape.
 - Grades are those of the smoothed ground. Cuttings, embankments, bridges and earthworks are not designed, and the
   accuracy is that of the heights: a global model with cells of 30 m misses small ravines.
 - Some streets can stay steeper than the limit when nothing gentler joins the network; a warning gives their length.

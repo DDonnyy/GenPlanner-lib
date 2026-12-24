@@ -19,7 +19,7 @@ from genplanner import (
     config,
 )
 from genplanner.tasks.outside_roads import cut_by_lines, find_entries, road_ranks
-from genplanner.tasks.plan import fitting_ratios, join_junctions
+from genplanner.tasks.plan import fitting_ratios
 from genplanner.utils import join_shapes
 from genplanner.zones import TerritoryZoneKind
 
@@ -259,30 +259,6 @@ def test_zones_that_cannot_fill_a_parcel_are_left_out():
     assert fitting_ratios({house: 0.8, plant: 0.2}, 5_000) == {house: 1.0}
 
 
-def test_close_junctions_become_one_crossing():
-    parents = [box(0, 0, 400, 100), box(0, 100, 400, 200)]
-    parts = [box(0, 0, 180, 100), box(180, 0, 400, 100), box(0, 100, 220, 200), box(220, 100, 400, 200)]
-    lines = [(LineString([(180, 0), (180, 100)]), 0), (LineString([(220, 100), (220, 200)]), 1)]
-
-    joined, streets = join_junctions(parents, parts, lines, 60)
-    apart, _ = join_junctions(parents, parts, lines, 30)
-
-    assert streets[0][0].intersection(streets[1][0]).equals_exact(Point(200, 100), 1e-6)
-    assert sum(part.area for part in joined) == pytest.approx(80_000)
-    assert shapely.union_all(joined).area == pytest.approx(80_000)
-    assert apart == parts
-
-
-def test_joined_streets_keep_off_a_fixed_point():
-    parents = [box(0, 0, 400, 100), box(0, 100, 400, 200)]
-    parts = [box(0, 0, 180, 100), box(180, 0, 400, 100), box(0, 100, 220, 200), box(220, 100, 400, 200)]
-    lines = [(LineString([(180, 0), (180, 100)]), 0), (LineString([(220, 100), (220, 200)]), 1)]
-    near, far = shapely.multipoints([[193, 70]]), shapely.multipoints([[20, 50]])
-
-    assert join_junctions(parents, parts, lines, 60, near, 5)[1] == lines
-    assert join_junctions(parents, parts, lines, 60, far, 5)[1] != lines
-
-
 def test_joining_cells_gives_one_valid_shape():
     # a mitred buffer of these cells of a real plan was invalid
     first = [(464.938, 48.66), (464.351, 49.561), (463.877, 151.773), (464.818, 153.199), (464.755, 238.589)]
@@ -340,6 +316,7 @@ def test_one_zone_divides_the_whole_site():
         ({"park_access": 0}, "park_access"),
         ({"district_area": 1}, "district_area"),
         ({"junction_spacing": (1, 2)}, "junction_spacing"),
+        ({"curve_radii": (1, -2, 3)}, "curve_radii"),
         ({"sanitary_gaps": {"industrial": -1}}, "sanitary_gaps"),
     ],
 )

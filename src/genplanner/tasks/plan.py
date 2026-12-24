@@ -16,7 +16,6 @@ from dataclasses import dataclass, field, replace
 import geopandas as gpd
 import numpy as np
 import shapely
-from scipy.spatial import cKDTree
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import linemerge
 
@@ -26,6 +25,7 @@ from genplanner.norms import PlanningNorms
 from genplanner.tasks.outside_roads import ARTERIAL, DISTRICT, continue_roads, cut_by_lines, find_entries
 from genplanner.tasks.polygon_splitter import patch_holes, split_polygon
 from genplanner.tasks.steep_streets import drop_steep_streets
+from genplanner.tasks.street_net import smooth_streets
 from genplanner.tasks.terrain import Terrain
 from genplanner.utils import join_shapes
 from genplanner.zone_relations.relation_matrix import Relation, ZoneRelationMatrix
@@ -136,10 +136,6 @@ class _Splitter:
         self.points = np.array([point for _, point in data.fixed_points], dtype=object)
         self.held = shapely.multipoints(self.points) if len(self.points) else None
 
-    def near_points(self, road_width: float) -> dict:
-        """Arguments of ``join_junctions`` that keep roads of this width off the fixed points."""
-        return {"fixed_points": self.held, "clearance": road_width / 2 + 2}
-
     def _split(self, job) -> tuple[list[Polygon], list[LineString]]:
         """Parts and the lines between them; other seeds are tried while a line covers a fixed point with a road."""
         polygon, parts, number, road_width, max_grade = job
@@ -242,121 +238,6 @@ def borders(polygons: list[Polygon], groups=None) -> list[LineString]:
             merged = linemerge(parts) if len(parts) > 1 else parts[0]
             lines += [part for part in shapely.get_parts(merged) if part.length > 1]
     return lines
-
-
-def join_junctions(
-    parents: list[Polygon],
-    parts: list[Polygon],
-    lines: list[tuple[LineString, int]],
-    spacing: float,
-    fixed_points=None,
-    clearance: float = 0,
-):
-    """
-    Join streets that reach a common border from its two sides less than ``spacing`` apart into one crossing.
-
-    Args:
-        parents: Polygons that were divided independently.
-        parts: Their parts; the parts of one parent share the ends of its lines.
-        lines: Lines between the parts with the number of the parent.
-        fixed_points: MultiPoint that no line may come closer to than ``clearance`` by moving.
-    """
-    if spacing <= 0 or len(lines) < 2:
-        return parts, lines
-    ends = np.array([end for line, _ in lines for end in (line.coords[0], line.coords[-1])])
-    parent = np.repeat([i for _, i in lines], 2)
-    rings = np.array([polygon.exterior for polygon in parents], dtype=object)
-    # an end at a corner of any parent already is a junction that other polygons share
-    corners = cKDTree(shapely.get_coordinates(rings))
-    on_border = (shapely.distance(shapely.points(ends), rings[parent]) < 0.1) & (corners.query(ends)[0] > 0.3)
-    ends, parent = ends[on_border], parent[on_border]
-    # lines of one side that meet at the border are one junction
-    ends, first = np.unique(ends.round(1), axis=0, return_index=True)
-    parent = parent[first]
-    if len(ends) < 2:
-        return parts, lines
-    tree = cKDTree(ends)
-    pairs = tree.query_pairs(spacing, output_type="ndarray")
-    if len(pairs) == 0:
-        return parts, lines
-    length = np.linalg.norm(ends[pairs[:, 0]] - ends[pairs[:, 1]], axis=1)
-    moves: dict[int, np.ndarray] = {}
-    for k in np.argsort(length, kind="stable"):
-        a, b = (int(i) for i in pairs[k])
-        if a in moves or b in moves or parent[a] == parent[b] or length[k] < 0.2:
-            continue
-        way = LineString([ends[a], ends[b]])
-        # the way between the ends must follow a straight part of the common border without other junctions
-        if any(_off_ring(way, rings[parent[i]]) for i in (a, b)):
-            continue
-        between = tree.query_ball_point((ends[a] + ends[b]) / 2, length[k] / 2 + 0.1)
-        if any(i not in (a, b) and way.distance(Point(ends[i])) < 0.2 for i in between):
-            continue
-        moves[a] = moves[b] = (ends[a] + ends[b]) / 2
-
-    shapes = np.array(parts, dtype=object)
-    curves = np.array([line for line, _ in lines], dtype=object)
-    if moves:
-        # an edge that a moved end belongs to must have the vertices of all its neighbours to stay common to them
-        vertices = shapely.points(np.unique(shapely.get_coordinates(shapes).round(3), axis=0))
-        moving = shapely.multipoints(ends[list(moves)])
-        shapes, curves = _with_vertices(shapes, vertices, moving), _with_vertices(curves, vertices, moving)
-    while moves:
-        moved = list(moves)
-        sources, targets = cKDTree(ends[moved]), np.array([moves[i] for i in moved])
-
-        def shift(xy, sources=sources, targets=targets):
-            distance, k = sources.query(xy)
-            near = distance < 0.12
-            xy = xy.copy()
-            xy[near] = targets[k[near]]
-            return xy
-
-        new_shapes = shapely.transform(shapes, shift)
-        ratio = shapely.area(new_shapes) / shapely.area(shapes)
-        bad = ~shapely.is_valid(new_shapes) | (ratio < 0.7) | (ratio > 1.4)
-        new_curves = shapely.transform(curves, shift)
-        # the distance to a missing geometry is NaN, so nothing is covered without fixed points
-        covering = (shapely.distance(new_curves, fixed_points) < clearance) & (
-            shapely.distance(curves, fixed_points) >= clearance
-        )
-        if not bad.any() and not covering.any():
-            return list(new_shapes), [(line, i) for line, (_, i) in zip(new_curves, lines)]
-        broken = shapely.union_all([*shapely.boundary(shapes[bad]), *curves[covering]])
-        dropped = [i for i in moved if broken.distance(Point(ends[i])) < 0.2]
-        for i in dropped:
-            partner = next(j for j in moved if j != i and moves.get(j) is moves.get(i)) if i in moves else None
-            moves.pop(i, None)
-            moves.pop(partner, None)
-        if not dropped:
-            break
-    return parts, lines
-
-
-def _with_vertices(shapes: np.ndarray, vertices: np.ndarray, moving) -> np.ndarray:
-    """Insert the vertices that lie on the edges of the shapes next to the moving points."""
-    shapes = shapes.copy()
-    touched = np.flatnonzero(shapely.distance(shapes, moving) < 0.12)
-    tree = shapely.STRtree(vertices)
-    for i in touched:
-        on_edge = vertices[
-            tree.query(
-                shapely.boundary(shapes[i]) if shapes[i].geom_type == "Polygon" else shapes[i],
-                predicate="dwithin",
-                distance=0.02,
-            )
-        ]
-        snapped = shapely.snap(shapes[i], shapely.multipoints(on_edge), 0.03) if len(on_edge) else shapes[i]
-        if snapped.is_valid and not snapped.is_empty and snapped.geom_type == shapes[i].geom_type:
-            shapes[i] = snapped
-    return shapes
-
-
-def _off_ring(way: LineString, ring) -> bool:
-    """Whether the straight way leaves the ring."""
-    return bool(
-        (shapely.distance(shapely.line_interpolate_point(way, [0.2, 0.4, 0.6, 0.8], normalized=True), ring) > 0.1).any()
-    )
 
 
 def _group_small_parts(parts: list[Polygon], target: float) -> np.ndarray:
@@ -584,6 +465,47 @@ def _dissolve(cells: np.ndarray, whole: Polygon | None) -> list[Polygon]:
     return shapes
 
 
+@dataclass(frozen=True)
+class _Block:
+    """Ground of one zone between streets, before it is divided into parcels."""
+
+    shape: Polygon
+    zone: TerritoryZone
+    part: int
+    patch: int
+
+
+def _cells_as_parcels(cells: np.ndarray, smallest: float) -> list[Polygon] | None:
+    """The cells as parcels, small ones joined to a neighbour; None if the parcels must be much larger than cells."""
+    if len(cells) < 2 or smallest > 1.5 * np.median(shapely.area(cells)):
+        return None
+    parcels = list(cells)
+    while len(parcels) > 1:
+        k = min(range(len(parcels)), key=lambda i: parcels[i].area)
+        if parcels[k].area >= smallest:
+            break
+        small = parcels.pop(k)
+        common = [sum(line.length for line in borders([parcel, small])) for parcel in parcels]
+        j = int(np.argmax(common))
+        joined = _dissolve(np.array([parcels[j], small], dtype=object), None)
+        if common[j] == 0 or len(joined) != 1:
+            return None
+        parcels[j] = joined[0]
+    return parcels
+
+
+def _streets_between(blocks: list[_Block]) -> list[tuple[LineString, int]]:
+    """Borders of blocks within a part, with the number of the part."""
+    shapes = np.array([block.shape for block in blocks], dtype=object)
+    a, b = shapely.STRtree(shapes).query(shapes, predicate="dwithin", distance=0.05)
+    return [
+        (line, blocks[i].part)
+        for i, j in zip(a.tolist(), b.tolist())
+        if i < j and blocks[i].part == blocks[j].part
+        for line in borders([blocks[i].shape, blocks[j].shape])
+    ]
+
+
 def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
     """Zones with the column ``territory_zone`` and roads with ``road_lvl`` and ``roads_width``."""
     started = time.perf_counter()
@@ -599,6 +521,8 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
     terrain = data.terrain
     arterial_grade, collector_grade, local_grade = norms.max_grades
     grade = {arterial: arterial_grade, collector: collector_grade, **{level: local_grade for level in _LOCAL_LEVELS}}
+    radius = {level: norms.curve_radii[2] for level in _LOCAL_LEVELS}
+    radius[arterial], radius[collector] = norms.curve_radii[:2]
     roads: list[tuple[LineString, str]] = []
 
     kept_streets = []  # the plan has a gap under these lines, so they stay on any slope
@@ -617,6 +541,23 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
 
     with ThreadPoolExecutor(data.workers) as pool:
         splitter = _Splitter(data, pool, seed)
+
+        def smooth(parents, found, lines, spacing, level, smallest=None):
+            """Parts with their parents, and the streets between them, after the streets of a level are smoothed."""
+            return smooth_streets(
+                parents,
+                [part for part, _ in found],
+                [i for _, i in found],
+                lines,
+                spacing,
+                radius[level],
+                fixed_points=splitter.held,
+                clearance=width[level] / 2 + 2,
+                terrain=terrain,
+                max_grade=grade[level],
+                smallest=smallest,
+                square=level in _LOCAL_LEVELS,
+            )
 
         # 1. streets
         main_lines, entries = [], []
@@ -642,16 +583,12 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
         found, lines = splitter.level(
             [(p, norms.district_area if p.area > large else 2 * p.area) for p in parts], width[arterial], arterial_grade
         )
-        parts, lines = join_junctions(
-            parts, [part for part, _ in found], lines, arterial_spacing, **splitter.near_points(width[arterial])
-        )
+        parts, _, lines = smooth(parts, found, lines, arterial_spacing, arterial)
         roads += [(line, arterial) for line, _ in lines]
         found, lines = splitter.level(
             [(part, norms.microdistrict_area) for part in parts], width[collector], collector_grade
         )
-        parts, lines = join_junctions(
-            parts, [part for part, _ in found], lines, district_spacing, **splitter.near_points(width[collector])
-        )
+        parts, _, lines = smooth(parts, found, lines, district_spacing, collector)
         roads += [(line, collector) for line, _ in lines]
         microdistrict = _group_small_parts(parts, norms.microdistrict_area)
 
@@ -659,14 +596,8 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
         smallest = min(zone.min_block_area for zone in ratios)
         cell_area = max(min(2.1 * smallest, total / 60), 0.5 * smallest, total / MAX_CELLS)
         found, lines = splitter.level([(part, cell_area) for part in parts], local_width, local_grade)
-        cells, _ = join_junctions(
-            parts,
-            [cell for cell, _ in found],
-            lines,
-            min(2 * local_spacing, 0.6 * cell_area**0.5),
-            **splitter.near_points(local_width),
-        )
-        cells, part_of = _cut_cells_with_several_points(cells, [i for _, i in found], data.fixed_points)
+        cells, part_of, _ = smooth(parts, found, lines, 2 * local_spacing, _LOCAL_LEVELS[0])
+        cells, part_of = _cut_cells_with_several_points(cells, part_of, data.fixed_points)
         main = [line for line, level in roads if level in (arterial, collector)]
         main += [line for line, line_width in data.inside_roads if line_width >= width[collector]]
         assignment = _Assignment(data, cells, microdistrict[part_of], shapely.union_all(main) if main else None, ratios)
@@ -678,29 +609,53 @@ def generate_plan(data: PlanInput) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
         for i, key in enumerate(zip(part_of.tolist(), patch_of.tolist())):
             members[key].append(i)
         cells_in_part = np.bincount(part_of)
-        patches, zone_of_patch, part_of_patch = [], [], []
-        for (part, _), inside_patch in members.items():
+        blocks: list[_Block] = []
+        for patch, ((part, _), inside_patch) in enumerate(members.items()):
+            zone = assignment.zones[zone_of[inside_patch[0]]]
             whole = parts[part] if len(inside_patch) == cells_in_part[part] else None
-            for shape in _dissolve(cells[inside_patch], whole):
-                patches.append(shape)
-                zone_of_patch.append(assignment.zones[zone_of[inside_patch[0]]])
-                part_of_patch.append(part)
-        roads += [(line, _LOCAL_LEVELS[0]) for line in borders(patches, part_of_patch)]
+            shapes = None
+            if data.split_parcels:  # streets between cells go on across the borders of zones
+                shapes = _cells_as_parcels(cells[inside_patch], 1.25 * zone.min_block_area)
+            blocks += [_Block(shape, zone, part, patch) for shape in shapes or _dissolve(cells[inside_patch], whole)]
+        blocks.sort(key=lambda block: block.part)
+        shapes, owner, lines = smooth(
+            parts,
+            [(block.shape, block.part) for block in blocks],
+            _streets_between(blocks),
+            2 * local_spacing,
+            _LOCAL_LEVELS[0],
+            [1.12 * block.zone.min_block_area for block in blocks],  # the streets still take their width
+        )
+        order = {part: [block for block in blocks if block.part == part] for part in set(owner)}
+        blocks = [
+            replace(block, shape=shape)
+            for shape, block in zip(shapes, (block for part in dict.fromkeys(owner) for block in order[part]))
+        ]
+        tree = shapely.STRtree([block.shape for block in blocks])
+        for line, _ in lines:
+            sides = tree.query(line.interpolate(0.5, normalized=True), predicate="dwithin", distance=0.5)
+            between_zones = len({blocks[k].patch for k in sides}) > 1
+            roads.append((line, _LOCAL_LEVELS[0 if between_zones else 1]))
         if data.split_parcels:
             solid = []
-            for shape in patches:
-                shape, links = patch_holes(shape)
+            for block in blocks:
+                shape, links = patch_holes(block.shape)
                 solid.append(shape)
                 kept_streets += [(link, _LOCAL_LEVELS[1]) for link in links]
-            goals = [(shape, 1.25 * zone.min_block_area) for shape, zone in zip(solid, zone_of_patch)]
+            goals = [(shape, 1.25 * block.zone.min_block_area) for shape, block in zip(solid, blocks)]
             found, lines = splitter.level(goals, local_width, local_grade, at_least=True)
-            shapes, lines = join_junctions(
-                solid, [shape for shape, _ in found], lines, local_spacing, **splitter.near_points(local_width)
+            shapes, owner, lines = smooth(
+                solid,
+                found,
+                lines,
+                2 * local_spacing,
+                _LOCAL_LEVELS[1],
+                [1.12 * blocks[i].zone.min_block_area for _, i in found],
             )
             roads += [(line, _LOCAL_LEVELS[1]) for line, _ in lines]
-            zones = [zone_of_patch[i] for _, i in found]
+            zones = [blocks[i].zone for i in owner]
         else:
-            shapes, zones = patches, zone_of_patch
+            shapes, zones = [block.shape for block in blocks], [block.zone for block in blocks]
 
     if terrain is not None:
         # short stubs outside the site stand for the roads that enter it
