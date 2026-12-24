@@ -8,6 +8,7 @@ from pygments.lexers import get_lexer_by_name
 from sphinx.highlighting import lexers
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "_ext"))
 
 project = "GenPlanner"
 author = "Donny"
@@ -28,6 +29,7 @@ extensions = [
     "sphinx.ext.viewcode",
     "sphinx_copybutton",
     "sphinx_design",
+    "discover",  # docs/source/_ext/discover.py: page descriptions, sitemap.xml, llms.txt
 ]
 
 autodoc_mock_imports = ["genplanner._rust"]
@@ -36,6 +38,7 @@ html_theme = "furo"
 templates_path = ["_templates"]
 html_static_path = ["_static"]
 html_favicon = "_static/favicon.png"
+html_baseurl = "https://ddonnyy.github.io/GenPlanner-lib/"
 
 myst_enable_extensions = ["colon_fence", "deflist", "substitution"]
 nb_execution_mode = "off"
@@ -60,5 +63,5 @@ napoleon_type_aliases = {
     "LineString": "shapely.geometry.LineString",
 }
 
-exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
+exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "llms.md"]  # llms.md is the source of llms.txt, not a page
 lexers["ipython2"] = get_lexer_by_name("ipython3")

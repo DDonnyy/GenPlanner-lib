@@ -38,9 +38,6 @@ rust/target/
 # Rust wheels (maturin / setuptools-rust)
 rust/target/wheels/
 
-# Cargo lock
-rust/Cargo.lock
-
  
 # Caches / Local
  

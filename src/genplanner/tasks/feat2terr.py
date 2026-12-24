@@ -232,7 +232,7 @@ def multi_feature2terr_zones_initial(task, **kwargs):
 
         task_fixed_terr_zones = task_fixed_terr_zones.rename(columns={"zone": "fixed_zone"})
         task_fixed_terr_zones["geometry"] = task_fixed_terr_zones["geometry"].apply(
-            lambda fix_p: nearest_points(fix_p, zone_polygon.buffer(-0.1, resolution=1))[1]
+            lambda fix_p: nearest_points(fix_p, zone_polygon.buffer(-0.1, quad_segs=1))[1]
         )
 
         task_fixed_terr_zones = task_fixed_terr_zones.loc[~task_fixed_terr_zones["geometry"].duplicated(keep="first")]

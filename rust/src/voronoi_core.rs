@@ -185,7 +185,7 @@ pub fn cut_polygon_by_line(
         return Ok(());
     }
     ensure!(
-        vtxnews.len() % 2 == 0,
+        vtxnews.len().is_multiple_of(2),
         "Odd number of Voronoi intersections"
     );
     let vtx2vtxnew = {
@@ -204,7 +204,7 @@ pub fn cut_polygon_by_line(
         let c0 = hoge(
             &cell.vtx2xy,
             &cell.vtx2info,
-            &vtxnews,
+            vtxnews,
             &vtx2vtxnew,
             &mut vtxnew2isvisisted,
         )?;
@@ -222,10 +222,13 @@ where
 {
     use del_geo_core::vec2::Vec2;
     ensure!(
-        vtxl2xy.len() >= 6 && vtxl2xy.len() % 2 == 0,
+        vtxl2xy.len() >= 6 && vtxl2xy.len().is_multiple_of(2),
         "Invalid Voronoi boundary"
     );
-    ensure!(site2xy.len() % 2 == 0, "Invalid Voronoi site coordinates");
+    ensure!(
+        site2xy.len().is_multiple_of(2),
+        "Invalid Voronoi site coordinates"
+    );
     ensure!(
         vtxl2xy.iter().chain(site2xy).all(|v| v.is_finite()),
         "Non-finite Voronoi input"
@@ -349,20 +352,20 @@ pub fn position_of_voronoi_vertex(info: &[usize; 4], vtxl2xy: &[f32], site2xy: &
         let l2 = del_msh_core::vtx2xy::to_vec2(vtxl2xy, i2_loop);
         let s1 = &del_msh_core::vtx2xy::to_vec2(site2xy, info[1]);
         let s2 = &del_msh_core::vtx2xy::to_vec2(site2xy, info[2]);
-        return del_geo_core::line2::intersection(
+        del_geo_core::line2::intersection(
             l1,
             &l2.sub(l1),
             &s1.add(s2).scale(0.5),
             &del_geo_core::vec2::rotate90(&s2.sub(s1)),
-        );
+        )
     } else {
         // three points
         assert_eq!(info[0], usize::MAX);
-        return del_geo_core::tri2::circumcenter(
+        del_geo_core::tri2::circumcenter(
             del_msh_core::vtx2xy::to_vec2(site2xy, info[1]),
             del_msh_core::vtx2xy::to_vec2(site2xy, info[2]),
             del_msh_core::vtx2xy::to_vec2(site2xy, info[3]),
-        );
+        )
     }
 }
 

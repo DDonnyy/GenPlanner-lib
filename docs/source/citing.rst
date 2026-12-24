@@ -1,3 +1,7 @@
+.. meta::
+   :title: How to cite GenPlanner
+   :description: Citation metadata for using GenPlanner in a publication or a project.
+
 Citing GenPlanner
 =================
 

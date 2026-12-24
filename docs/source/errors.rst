@@ -1,3 +1,7 @@
+.. meta::
+   :title: Errors and what they mean
+   :description: Exceptions raised by GenPlanner for wrong arguments, invalid territories, relation matrices and tasks without a solution.
+
 Errors
 ======
 

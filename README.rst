@@ -41,8 +41,10 @@ It combines:
 - optional spatial anchor points
 - integration of existing zones
 - road-based splitting
-- MILP-based multi-feature allocation
-- geometric optimization via Voronoi splitting
+- main streets that continue the roads around the site
+- block sizes that depend on the zone
+- planning norms: sanitary gaps, access to parks, sizes of districts
+- a Voronoi optimizer and zone assignment in Rust
 
 
 Installation
@@ -52,7 +54,7 @@ Installation
 
    pip install genplanner
 
-Python 3.11 and 3.12 are supported.
+GenPlanner supports Python 3.11–3.14 on Linux, macOS and Windows; wheels need no compiler.
 
 
 Quick Example
@@ -119,13 +121,8 @@ Full documentation is available at:
 
 https://ddonnyy.github.io/GenPlanner-lib/
 
-Core modules:
-
-- GenPlanner
-- Zones
-- Zone Relations
-- Errors
-- Configuration
+It describes the inputs and outputs, `the method and its limitations
+<https://ddonnyy.github.io/GenPlanner-lib/method.html>`_, zones, neighbour rules, errors and configuration.
 
 Citing
 ------

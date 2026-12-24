@@ -142,7 +142,7 @@ def test_seeded_planner_repeats_zone_and_road_geometries():
     assert first_zones.union_all().symmetric_difference(second_zones.union_all()).area == 0
 
 
-def test_seeded_multi_feature_generation_handles_no_roads():
+def test_seeded_multi_feature_generation_covers_touching_features():
     territory = gpd.GeoDataFrame(geometry=[box(0, 0, 1000, 1000), box(1000, 0, 2000, 1000)], crs=3857)
     funczone = FunctionalZone(
         {
@@ -156,11 +156,10 @@ def test_seeded_multi_feature_generation_handles_no_roads():
     first_zones, first_roads = planner.features2terr_zones(funczone=funczone, relation_matrix="empty")
     second_zones, second_roads = planner.features2terr_zones(funczone=funczone, relation_matrix="empty")
 
-    assert len(first_zones) == 2
-    assert len(first_roads) == len(second_roads) == 0
-    assert first_roads.crs == territory.crs
+    assert first_roads.crs == second_roads.crs == territory.crs
     assert first_zones.geometry.normalize().to_wkb().tolist() == second_zones.geometry.normalize().to_wkb().tolist()
-    assert first_zones.union_all().symmetric_difference(territory.union_all()).area < 1e-6
+    assert first_zones.union_all().difference(territory.buffer(0.01).union_all()).area < 1e-6
+    assert first_zones.area.groupby(first_zones["territory_zone"]).sum().div(2e6).between(0.4, 0.55).all()
 
 
 def test_seeded_multi_feature_generation_repeats_split_geometry():
@@ -285,7 +284,6 @@ def test_planner_buffers_each_road_by_its_own_width(monkeypatch):
     )
     captured = {}
     planner_module = importlib.import_module("genplanner.main.genplanner")
-    monkeypatch.setattr(planner_module, "split_queue", lambda *args, **kwargs: (zones, roads))
 
     def capture_splitters(zones_to_split, splitters, **kwargs):
         captured["splitters"] = splitters
@@ -293,7 +291,7 @@ def test_planner_buffers_each_road_by_its_own_width(monkeypatch):
 
     monkeypatch.setattr(planner_module, "territory_splitter", capture_splitters)
 
-    planner._run(lambda task, **kwargs: None)
+    planner._finish(zones, roads)
 
     expected = [geom.buffer(width / 2, quad_segs=4) for geom, width in zip(roads.geometry, roads.roads_width)]
     assert captured["splitters"].geometry.to_list() == expected

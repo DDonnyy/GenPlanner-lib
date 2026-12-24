@@ -7,6 +7,7 @@ from pathlib import Path
 import geopandas as gpd
 from shapely.geometry import box
 
+import genplanner
 from genplanner import GenPlanner, Relation, ZoneRelationMatrix
 from genplanner.zones import BasicZone
 
@@ -18,7 +19,7 @@ def test_package_versions_agree():
     with (root / "rust" / "Cargo.toml").open("rb") as cargo_file:
         cargo_version = tomllib.load(cargo_file)["package"]["version"]
 
-    assert project_version == cargo_version == version("genplanner")
+    assert project_version == cargo_version == version("genplanner") == genplanner.__version__
 
 
 def test_relation_matrix_preserves_symmetric_forbidden_pair():
