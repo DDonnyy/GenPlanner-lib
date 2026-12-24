@@ -30,9 +30,10 @@ Method
 1. **Preparation.** The territory is projected to its UTM zone. Exclusions are removed, and existing roads cut it into
    parts.
 2. **Main streets.** Arterial and district roads that reach the border from outside go on inside: opposite roads are
-   joined by a smooth line, the others run to the first main street or to the opposite border. The parts between them
-   are divided into districts (about 200 ha) and microdistricts (about 45 ha). Blocks between existing roads are
-   grouped into microdistricts instead.
+   joined by a smooth line, the others run to the first street or to the opposite border. Roads are not joined across
+   several existing streets, which already connect them. The parts between the main streets are divided into districts
+   (about 200 ha) and microdistricts (about 45 ha). Blocks between existing roads are grouped into microdistricts
+   instead.
 3. **Cells and zones.** Each microdistrict is divided into small cells, and every cell gets a zone. Simulated annealing
    looks for the assignment with the lowest sum of penalties:
 
