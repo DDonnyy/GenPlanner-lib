@@ -2,6 +2,42 @@
 
 <!-- version list -->
 
+## v2.1.0 (2026-12-24)
+
+### Features
+
+- Plan streets and zones by the heights and slopes of the ground
+  ([`4a71f36`](https://github.com/DDonnyy/GenPlanner-lib/commit/4a71f36c5462e04abbc33cb4871908529c5f1b9e))
+
+`GenPlanner` accepts the terrain. `elevation` takes heights as a raster path, points or contour
+  lines, or a function of x and y; rasters need the extra `genplanner[elevation]`. `slopes` takes
+  polygons with the column `slope_deg` and works alone or together with heights.
+
+Outside roads look for a gentler way round steep ground, borders turn along the slope, and industry
+  keeps to flat ground. Streets that are still too steep are removed unless they join two parts of
+  the network or reach a parcel; a warning gives the length of those that stay.
+
+`PlanningNorms` has the new values `max_grades`, `slope_limits` and `unbuildable_slope`.
+
+With a terrain, zones have the column `slope`; with heights, roads have the column `grade_max`.
+
+Plans without `elevation` and `slopes` do not change.
+
+### Refactoring
+
+- Remove the earlier generation pipeline and PuLP
+  ([`572b948`](https://github.com/DDonnyy/GenPlanner-lib/commit/572b9484184c8870bb6447748df80e3df4f4891c))
+
+Both public methods have used the new generation since 2.0.0, so the modules `feat2terr`,
+  `feat2blocks`, `feat2func` and `feat2parts`, their queue and their helpers are removed. Public
+  methods and their results do not change.
+
+PuLP is no longer a dependency.
+
+`GenplannerInfeasibleMultiFeatureError` is never raised now; the class stays, so existing imports
+  keep working.
+
+
 ## v2.0.0 (2026-12-24)
 
 ### Features
